@@ -11,3 +11,5 @@ storage/users/*
 !storage/users/.gitkeep
 storage/public/*
 !storage/public/.gitkeep
+storage/active_applio_user.txt
+*.tsbuildinfo

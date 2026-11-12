@@ -769,10 +769,68 @@ async fn upload_complete(
 // HTTP Range (206 Partial Content) 断点续传流式下载
 // ============================================================================
 
+fn guess_mime_type(filename: &str) -> &'static str {
+    let lower = filename.to_ascii_lowercase();
+    if lower.ends_with(".mp4") || lower.ends_with(".m4v") {
+        "video/mp4"
+    } else if lower.ends_with(".webm") {
+        "video/webm"
+    } else if lower.ends_with(".mov") {
+        "video/quicktime"
+    } else if lower.ends_with(".mkv") {
+        "video/x-matroska"
+    } else if lower.ends_with(".wav") {
+        "audio/wav"
+    } else if lower.ends_with(".mp3") {
+        "audio/mpeg"
+    } else if lower.ends_with(".flac") {
+        "audio/flac"
+    } else if lower.ends_with(".ogg") {
+        "audio/ogg"
+    } else if lower.ends_with(".m4a") || lower.ends_with(".aac") {
+        "audio/mp4"
+    } else if lower.ends_with(".png") {
+        "image/png"
+    } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+        "image/jpeg"
+    } else if lower.ends_with(".webp") {
+        "image/webp"
+    } else if lower.ends_with(".gif") {
+        "image/gif"
+    } else if lower.ends_with(".svg") {
+        "image/svg+xml"
+    } else if lower.ends_with(".pdf") {
+        "application/pdf"
+    } else if lower.ends_with(".json") {
+        "application/json; charset=utf-8"
+    } else if lower.ends_with(".txt")
+        || lower.ends_with(".md")
+        || lower.ends_with(".log")
+        || lower.ends_with(".csv")
+        || lower.ends_with(".toml")
+        || lower.ends_with(".yaml")
+        || lower.ends_with(".yml")
+        || lower.ends_with(".ini")
+        || lower.ends_with(".conf")
+        || lower.ends_with(".rs")
+        || lower.ends_with(".py")
+        || lower.ends_with(".ts")
+        || lower.ends_with(".tsx")
+        || lower.ends_with(".js")
+        || lower.ends_with(".sh")
+        || lower.ends_with(".ps1")
+    {
+        "text/plain; charset=utf-8"
+    } else {
+        "application/octet-stream"
+    }
+}
+
 async fn stream_file_with_range(
     file_path: &Path,
     download_name: &str,
     headers: &HeaderMap,
+    inline: bool,
 ) -> Result<Response, Response> {
     let meta = fs::metadata(file_path)
         .await
@@ -783,7 +841,16 @@ async fn stream_file_with_range(
 
     let total_size = meta.len();
     let escaped_name = download_name.replace('"', "_");
-    let content_disposition = format!("attachment; filename=\"{escaped_name}\"");
+    let content_disposition = if inline {
+        format!("inline; filename=\"{escaped_name}\"")
+    } else {
+        format!("attachment; filename=\"{escaped_name}\"")
+    };
+    let content_type = if inline {
+        guess_mime_type(download_name)
+    } else {
+        "application/octet-stream"
+    };
 
     // 解析 HTTP Range: bytes=start-end
     if let Some(range_val) = headers.get(header::RANGE).and_then(|v| v.to_str().ok()) {
@@ -815,7 +882,7 @@ async fn stream_file_with_range(
 
                     let resp = Response::builder()
                         .status(StatusCode::PARTIAL_CONTENT)
-                        .header(header::CONTENT_TYPE, "application/octet-stream")
+                        .header(header::CONTENT_TYPE, content_type)
                         .header(header::ACCEPT_RANGES, "bytes")
                         .header(
                             header::CONTENT_RANGE,
@@ -839,7 +906,7 @@ async fn stream_file_with_range(
 
     let resp = Response::builder()
         .status(StatusCode::OK)
-        .header(header::CONTENT_TYPE, "application/octet-stream")
+        .header(header::CONTENT_TYPE, content_type)
         .header(header::ACCEPT_RANGES, "bytes")
         .header(header::CONTENT_LENGTH, total_size.to_string())
         .header(header::CONTENT_DISPOSITION, content_disposition)
@@ -854,6 +921,8 @@ struct DownloadQuery {
     #[serde(default = "default_scope")]
     scope: String,
     path: String,
+    #[serde(default)]
+    inline: Option<u8>,
 }
 
 async fn download_file(
@@ -871,9 +940,113 @@ async fn download_file(
         .unwrap_or("download.bin")
         .to_string();
 
-    state.report_activity(&user.email, format!("正在下载文件: {}", filename));
+    let is_inline = q.inline.unwrap_or(0) == 1;
+    if !is_inline {
+        state.report_activity(&user.email, format!("正在下载文件: {}", filename));
+    }
 
-    stream_file_with_range(&full, &filename, &headers).await
+    stream_file_with_range(&full, &filename, &headers, is_inline).await
+}
+
+#[derive(Deserialize)]
+struct RenameItemRequest {
+    #[serde(default = "default_scope")]
+    scope: String,
+    path: String,
+    new_name: String,
+}
+
+async fn rename_item(
+    State(state): State<Arc<DriveState>>,
+    headers: HeaderMap,
+    Json(req): Json<RenameItemRequest>,
+) -> Result<Json<serde_json::Value>, Response> {
+    let user = extract_auth_user(&headers)?;
+    let base_root = state.resolve_scope_root(&user, &req.scope, true).await?;
+    let rel = sanitize_rel_path(&req.path)?;
+    if rel.as_os_str().is_empty() {
+        return Err(err_resp(StatusCode::BAD_REQUEST, "不能重命名根目录"));
+    }
+    let clean_new = req.new_name.trim();
+    if clean_new.is_empty()
+        || clean_new.contains('/')
+        || clean_new.contains('\\')
+        || clean_new.contains("..")
+    {
+        return Err(err_resp(StatusCode::BAD_REQUEST, "新名称包含非法字符"));
+    }
+
+    let src = base_root.join(&rel);
+    if !src.exists() {
+        return Err(err_resp(StatusCode::NOT_FOUND, "原文件或目录不存在"));
+    }
+    let parent = src.parent().unwrap_or(&base_root);
+    let dst = parent.join(clean_new);
+    if dst.exists() {
+        return Err(err_resp(StatusCode::CONFLICT, "同名文件或目录已存在"));
+    }
+
+    fs::rename(&src, &dst)
+        .await
+        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, format!("重命名失败: {e}")))?;
+
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+struct CopyItemRequest {
+    #[serde(default = "default_scope")]
+    src_scope: String,
+    src_path: String,
+    target_dir: String,
+}
+
+async fn copy_to_personal_dir(
+    State(state): State<Arc<DriveState>>,
+    headers: HeaderMap,
+    Json(req): Json<CopyItemRequest>,
+) -> Result<Json<serde_json::Value>, Response> {
+    let user = extract_auth_user(&headers)?;
+    let src_root = state.resolve_scope_root(&user, &req.src_scope, false).await?;
+    let dst_root = state.resolve_scope_root(&user, "personal", true).await?;
+
+    let src_rel = sanitize_rel_path(&req.src_path)?;
+    let dst_dir_rel = sanitize_rel_path(&req.target_dir)?;
+
+    let src_full = src_root.join(&src_rel);
+    if !src_full.is_file() {
+        return Err(err_resp(StatusCode::BAD_REQUEST, "仅支持复制单个文件"));
+    }
+    let fname = src_full
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| err_resp(StatusCode::BAD_REQUEST, "无效文件名"))?;
+
+    let dst_dir_full = dst_root.join(&dst_dir_rel);
+    fs::create_dir_all(&dst_dir_full)
+        .await
+        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    let dst_full = dst_dir_full.join(fname);
+    fs::copy(&src_full, &dst_full)
+        .await
+        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, format!("复制文件失败: {e}")))?;
+
+    let out_rel = if dst_dir_rel.as_os_str().is_empty() {
+        fname.to_string()
+    } else {
+        format!(
+            "{}/{}",
+            dst_dir_rel.to_string_lossy().replace('\\', "/"),
+            fname
+        )
+    };
+
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "rel_path": out_rel,
+        "message": format!("已复制到个人网盘: {}", out_rel)
+    })))
 }
 
 // ============================================================================
@@ -1134,7 +1307,7 @@ async fn public_share_download(
             .await;
     }
 
-    stream_file_with_range(&full, &filename, &headers).await
+    stream_file_with_range(&full, &filename, &headers, false).await
 }
 
 async fn init_drive_db(pool: &SqlitePool) -> Result<(), sqlx::Error> {
@@ -1232,7 +1405,7 @@ async fn main() {
         .unwrap_or(3001);
 
     let core_internal_url = std::env::var("CORE_INTERNAL_URL")
-        .unwrap_or_else(|_| "http://127.0.0.1:3000".to_string());
+        .unwrap_or_else(|_| "http://127.0.0.1:21021".to_string());
 
     let state = Arc::new(DriveState {
         db: pool,
@@ -1272,6 +1445,8 @@ async fn main() {
         .route("/api/drive/health", get(|| async { Json(serde_json::json!({"status": "ok", "service": "drive"})) }))
         .route("/api/drive/files", get(list_files))
         .route("/api/drive/mkdir", post(create_folder))
+        .route("/api/drive/rename", post(rename_item))
+        .route("/api/drive/copy", post(copy_to_personal_dir))
         .route("/api/drive/item", delete(delete_item))
         .route("/api/drive/upload/init", post(upload_init))
         .route("/api/drive/upload/chunk/:upload_id/:chunk_index", put(upload_chunk))

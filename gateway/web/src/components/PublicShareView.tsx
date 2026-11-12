@@ -49,11 +49,11 @@ export const PublicShareView: React.FC<Props> = ({ token }) => {
         <div className="flex items-center justify-between mb-6">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-full bg-[#D3E3FD] flex items-center justify-center text-[#0B57D0] font-semibold text-lg">
-              G
+              O
             </div>
             <div>
-              <h1 className="text-lg font-medium text-[#1F1F1F]">Open-Service 文件直链分享</h1>
-              <p className="text-xs text-[#444746]">免登录公开提取 · 支持 HTTP Range 断点续传</p>
+              <h1 className="text-lg font-medium text-[#1F1F1F]">文件分享</h1>
+              <p className="text-xs text-[#444746]">点击下方按钮即可直接下载</p>
             </div>
           </div>
           <a
@@ -61,19 +61,19 @@ export const PublicShareView: React.FC<Props> = ({ token }) => {
             className="inline-flex items-center gap-1.5 text-xs font-medium text-[#0B57D0] hover:bg-[#F0F4F9] px-3 py-1.5 rounded-full transition"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
-            返回门户
+            返回首页
           </a>
         </div>
 
         {loading && (
-          <div className="py-12 text-center text-sm text-[#444746]">正在加载分享文件信息...</div>
+          <div className="py-12 text-center text-sm text-[#444746]">正在读取文件信息...</div>
         )}
 
         {error && (
           <div className="bg-[#FCE8E6] border border-[#F9DEDC] text-[#B3261E] rounded-2xl p-5 flex items-start gap-3">
             <AlertCircle className="w-5 h-5 shrink-0 mt-0.5" />
             <div>
-              <div className="font-medium text-sm">分享链接无法访问</div>
+              <div className="font-medium text-sm">链接已失效或不存在</div>
               <div className="text-xs mt-1 opacity-90">{error}</div>
             </div>
           </div>
@@ -94,9 +94,9 @@ export const PublicShareView: React.FC<Props> = ({ token }) => {
                     {formatBytes(info.file_size)}
                   </span>
                   <span>•</span>
-                  <span>来自 {info.owner_email}</span>
+                  <span>分享人: {info.owner_email}</span>
                   <span>•</span>
-                  <span>已下载 {info.download_count} 次</span>
+                  <span>下载 {info.download_count} 次</span>
                 </div>
               </div>
             </div>
@@ -105,7 +105,7 @@ export const PublicShareView: React.FC<Props> = ({ token }) => {
               <div className="flex items-center justify-between text-[#444746] bg-[#F8FAFD] px-4 py-3 rounded-xl border border-[#E1E3E1]">
                 <span className="inline-flex items-center gap-1.5">
                   <Clock className="w-4 h-4 text-[#0B57D0]" />
-                  有效期状态（最长 7 天）
+                  有效期
                 </span>
                 <span className="font-medium text-[#1F1F1F]">{getRemainingText(info.expires_at)}</span>
               </div>
@@ -114,14 +114,14 @@ export const PublicShareView: React.FC<Props> = ({ token }) => {
                 <div className="flex items-center justify-between">
                   <span className="inline-flex items-center gap-1.5 text-[#444746] font-medium">
                     <ShieldCheck className="w-4 h-4 text-[#146C2E]" />
-                    SHA-256 完整性校验码
+                    SHA-256 校验值
                   </span>
                   <button
                     onClick={copySha256}
                     className="inline-flex items-center gap-1 text-[#0B57D0] hover:underline cursor-pointer"
                   >
                     {copiedSha ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                    {copiedSha ? '已复制' : '复制校验码'}
+                    {copiedSha ? '已复制' : '复制'}
                   </button>
                 </div>
                 <div className="font-mono-google text-[11px] text-[#1F1F1F] break-all bg-white px-3 py-2 rounded-lg border border-[#E1E3E1]">
@@ -136,7 +136,7 @@ export const PublicShareView: React.FC<Props> = ({ token }) => {
               className="w-full py-3.5 px-6 rounded-full bg-[#0B57D0] hover:bg-[#0842A0] text-white font-medium text-sm flex items-center justify-center gap-2 shadow-sm transition"
             >
               <Download className="w-4 h-4" />
-              立即下载文件（支持断点续传）
+              下载文件
             </a>
           </div>
         )}

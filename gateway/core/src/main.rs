@@ -59,6 +59,7 @@ pub struct AppState {
     pub active_tasks: Arc<DashMap<String, ActiveTaskInfo>>,
     pub watch_rooms: Arc<DashMap<String, features::WatchRoomInternal>>,
     pub extract_tasks: Arc<DashMap<String, features::DownloadExtractTask>>,
+    pub applio_init_log: Arc<std::sync::Mutex<String>>,
     pub drive_internal_url: String,
     pub http_client: reqwest::Client,
     pub default_user_quota_gb: i64,
@@ -920,6 +921,7 @@ async fn acquire_service(
         }
 
         ensure_user_storage_dirs(&state.storage_root, &user.storage_dir).await;
+        features::ensure_applio_initialized(&state.storage_root, &user.storage_dir).await;
 
         // 写入当前独占用户的目录标识，并重启/启动容器使其 entrypoint-sandbox.sh 重绑定软链接
         let active_workspace_link = state.storage_root.join("active_applio_user.txt");
@@ -1269,6 +1271,67 @@ async fn proxy_to_drive(
     Ok(builder.body(Body::from_stream(stream)).unwrap())
 }
 
+async fn proxy_to_applio_gradio(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    req: Request,
+) -> Result<Response, Response> {
+    let user = state.authenticate(&headers).await?;
+    state.record_activity(&user.email, "applio", "正在使用 Applio Gradio 界面");
+
+    let path_and_query = req
+        .uri()
+        .path_and_query()
+        .map(|pq| pq.as_str().to_string())
+        .unwrap_or_else(|| req.uri().path().to_string());
+
+    let stripped = path_and_query
+        .strip_prefix("/applio/gradio")
+        .unwrap_or(&path_and_query);
+    let normalized = if stripped.is_empty() { "/" } else { stripped };
+    let target_url = format!("http://127.0.0.1:7860{}", normalized);
+
+    let method = reqwest::Method::from_bytes(req.method().as_str().as_bytes())
+        .unwrap_or(reqwest::Method::GET);
+    let mut proxy_req = state.http_client.request(method, &target_url);
+
+    for (k, v) in req.headers().iter() {
+        let name = k.as_str();
+        if name.eq_ignore_ascii_case("content-type") || name.eq_ignore_ascii_case("accept") {
+            if let Ok(val_str) = v.to_str() {
+                proxy_req = proxy_req.header(name, val_str);
+            }
+        }
+    }
+
+    let body_stream = req.into_body().into_data_stream();
+    proxy_req = proxy_req.body(reqwest::Body::wrap_stream(body_stream));
+
+    match proxy_req.send().await {
+        Ok(upstream_resp) => {
+            let status = StatusCode::from_u16(upstream_resp.status().as_u16())
+                .unwrap_or(StatusCode::OK);
+            let mut builder = Response::builder().status(status);
+            for (k, v) in upstream_resp.headers().iter() {
+                if let Ok(hv) = HeaderValue::from_bytes(v.as_bytes()) {
+                    builder = builder.header(k.as_str(), hv);
+                }
+            }
+            Ok(builder
+                .body(Body::from_stream(upstream_resp.bytes_stream()))
+                .unwrap())
+        }
+        Err(_) => {
+            // 若 7860 容器尚未启动，直接重定向到内置 Applio 工作台页面
+            Ok(Response::builder()
+                .status(StatusCode::TEMPORARY_REDIRECT)
+                .header(header::LOCATION, "/applio")
+                .body(Body::empty())
+                .unwrap())
+        }
+    }
+}
+
 // ============================================================================
 // 数据库初始化与管理员自动种子创建
 // ============================================================================
@@ -1352,25 +1415,25 @@ async fn init_core_db(pool: &SqlitePool, storage_root: &Path) -> Result<(), sqlx
         .and_then(|s| s.parse::<i64>().ok())
         .unwrap_or(30);
 
-    // 注册全部 5 个核心子服务：1. 网盘  2. Applio (内置 UVR5 插件)  3. 音视频提取器  4. 一起看放映室  5. 全能工具箱
+    // 注册 5 个子服务
     sqlx::query(
         r#"
         INSERT OR REPLACE INTO managed_services (
             service_id, display_name, description, container_name, enabled, is_exclusive, idle_timeout_minutes,
             occupied_by_email, occupied_since, last_active_at
         ) VALUES
-        ('drive', 'Google Drive 个人隔离网盘', '支持 8MB 分片断点续传、SHA-256 完整性校验、多级文件夹与 7 天免密公开分享', 'open-service-drive',
+        ('drive', '个人网盘', '日常文件存储、大文件分片续传与短期分享链接', 'open-service-drive',
             COALESCE((SELECT enabled FROM managed_services WHERE service_id = 'drive'), 1), 0, 0, NULL, NULL, NULL),
-        ('applio', 'Applio AI 语音工坊 (内置 UVR5 人声分离)', '集成 UVR5 干音伴奏分离插件与 RVC 语音推理训练，自动软链绑定个人网盘 applio 目录，闲置 30 分钟自动休眠释放 8G 显存', 'open-service-applio',
+        ('applio', 'Applio 语音与 UVR5', '人声伴奏分离、RVC 变声与模型管理，单人独占显卡，闲置 30 分钟自动休眠', 'open-service-applio',
             COALESCE((SELECT enabled FROM managed_services WHERE service_id = 'applio'), 1), 1, ?,
             (SELECT occupied_by_email FROM managed_services WHERE service_id = 'applio'),
             (SELECT occupied_since FROM managed_services WHERE service_id = 'applio'),
             (SELECT last_active_at FROM managed_services WHERE service_id = 'applio')),
-        ('downloader', '全网音视频无损提取直存网盘', '支持提取 B站 / YouTube / 音乐链接或媒体直链为 WAV/FLAC/MP3/MP4，可一键直存个人网盘或 Applio 干音库', 'open-service-downloader',
+        ('downloader', '媒体下载', '解析网页音视频或直链，直接保存到网盘或 Applio 音频目录', 'open-service-downloader',
             COALESCE((SELECT enabled FROM managed_services WHERE service_id = 'downloader'), 1), 0, 0, NULL, NULL, NULL),
-        ('watch_party', '好友一起看同步放映室', '生成 6 位房间号与一键邀请链接，直接选网盘或公共区视频，WebSocket 毫秒级同步播放/暂停/进度条与实时弹幕聊天', 'open-service-watch-party',
+        ('watch_party', '一起看放映室', '通过 6 位房间号或链接邀请好友，同步播放网盘视频并实时聊天', 'open-service-watch-party',
             COALESCE((SELECT enabled FROM managed_services WHERE service_id = 'watch_party'), 1), 0, 0, NULL, NULL, NULL),
-        ('toolbox', '全能私享工具箱 (FFmpeg / PDF / 瑞士军刀)', '涵盖网盘音视频转码、Applio 干音切片、UVR 人声伴奏混音合成、Stirling-PDF 文档处理及常用开发/二维码工具', 'open-service-toolbox',
+        ('toolbox', '常用工具箱', '音频混音裁剪、格式转换、图片压缩去隐私、二维码生成与日常编码工具', 'open-service-toolbox',
             COALESCE((SELECT enabled FROM managed_services WHERE service_id = 'toolbox'), 1), 0, 0, NULL, NULL, NULL)
         "#,
     )
@@ -1390,12 +1453,15 @@ async fn init_core_db(pool: &SqlitePool, storage_root: &Path) -> Result<(), sqlx
         .and_then(|s| s.parse::<i64>().ok())
         .unwrap_or(200);
 
+    let admin_storage_dir = sanitize_email_to_dir(&admin_email);
+    features::ensure_applio_initialized(storage_root, &admin_storage_dir).await;
+
     let existing_admin = sqlx::query("SELECT id FROM users WHERE role = 'admin' LIMIT 1")
         .fetch_optional(pool)
         .await?;
 
     if existing_admin.is_none() {
-        let storage_dir = sanitize_email_to_dir(&admin_email);
+        let storage_dir = admin_storage_dir.clone();
         let pwd_hash = hash_password(&admin_init_pwd).expect("Failed to hash admin password");
         ensure_user_storage_dirs(storage_root, &storage_dir).await;
         let _ = tokio::fs::create_dir_all(storage_root.join("public")).await;
@@ -1485,6 +1551,9 @@ async fn main() {
         active_tasks: Arc::new(DashMap::new()),
         watch_rooms: Arc::new(DashMap::new()),
         extract_tasks: Arc::new(DashMap::new()),
+        applio_init_log: Arc::new(std::sync::Mutex::new(
+            "Applio + UVR5 工作区已初始化".to_string(),
+        )),
         drive_internal_url,
         http_client: reqwest::Client::new(),
         default_user_quota_gb,
@@ -1568,15 +1637,23 @@ async fn main() {
         .route("/internal/activity", post(internal_report_activity))
         .route("/api/monitor/snapshot", get(monitor_snapshot_handler))
         .route("/api/monitor/ws", get(monitor_ws_handler))
-        // 好友一起看同步放映室 (6位房间号 + 分享链接 + WebSocket 同步)
+        // 一起看放映室 (6位房间号 + 分享链接 + WebSocket 同步 + 切集)
         .route("/api/watch/rooms", get(features::list_watch_rooms).post(features::create_watch_room))
         .route("/api/watch/rooms/:code", get(features::get_watch_room).delete(features::delete_watch_room))
+        .route("/api/watch/rooms/:code/video", post(features::switch_watch_room_video))
         .route("/api/watch/rooms/:code/stream", get(features::stream_watch_room_video))
         .route("/api/watch/ws/:code", get(features::watch_room_ws))
-        // 全网音视频无损提取直存网盘
+        // 媒体下载
         .route("/api/downloader/tasks", get(features::list_extract_tasks).post(features::create_extract_task))
-        // 全能工具箱：服务端 FFmpeg 音视频转码 / 干音切片 / 人声伴奏混音
+        // 工具箱：服务端 FFmpeg 音视频处理
         .route("/api/toolbox/media", post(features::run_media_toolbox))
+        // Applio + UVR5 工作台与 Gradio 容器转发
+        .route("/api/applio/workspace", get(features::get_applio_workspace))
+        .route("/api/applio/uvr", post(features::run_uvr_separation))
+        .route("/api/applio/infer", post(features::run_applio_inference))
+        .route("/api/applio/runtime", post(features::control_applio_runtime))
+        .route("/applio/gradio", axum::routing::any(proxy_to_applio_gradio))
+        .route("/applio/gradio/*path", axum::routing::any(proxy_to_applio_gradio))
         // 透明代理网盘子服务路由
         .route("/api/drive/*path", axum::routing::any(proxy_to_drive))
         .route("/api/public/share/*path", axum::routing::any(proxy_to_drive))

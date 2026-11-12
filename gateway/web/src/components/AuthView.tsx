@@ -42,7 +42,7 @@ export const AuthView: React.FC<Props> = ({ onLoginSuccess }) => {
 
   const handleSendCode = async () => {
     if (!email.trim()) {
-      setError('请先输入你的登录邮箱');
+      setError('请先输入你的邮箱地址');
       return;
     }
     setError(null);
@@ -81,7 +81,7 @@ export const AuthView: React.FC<Props> = ({ onLoginSuccess }) => {
       if (!res.ok) {
         throw new Error(data.error || '重置密码失败');
       }
-      setNotice('密码重置成功！请使用新密码登录。');
+      setNotice('密码已更新，请使用新密码登录。');
       setPassword('');
       setCode('');
       setNewPassword('');
@@ -95,8 +95,7 @@ export const AuthView: React.FC<Props> = ({ onLoginSuccess }) => {
 
   return (
     <div className="min-h-screen bg-[#F0F4F9] flex flex-col justify-center items-center px-4 py-12">
-      <div className="w-full max-w-[440px] bg-white rounded-[28px] p-8 md:p-10 shadow-sm border border-[#E1E3E1]">
-        {/* Google 标志性多色顶栏徽章 */}
+      <div className="w-full max-w-[420px] bg-white rounded-[28px] p-8 md:p-10 shadow-sm border border-[#E1E3E1]">
         <div className="flex items-center gap-2.5 mb-6">
           <div className="flex gap-1">
             <span className="w-2.5 h-2.5 rounded-full bg-[#4285F4]" />
@@ -108,12 +107,12 @@ export const AuthView: React.FC<Props> = ({ onLoginSuccess }) => {
         </div>
 
         <h1 className="text-2xl font-normal text-[#1F1F1F]">
-          {mode === 'login' ? '登录服务中心' : '邮箱验证码找回密码'}
+          {mode === 'login' ? '登录' : '找回或修改密码'}
         </h1>
-        <p className="text-sm text-[#444746] mt-2">
+        <p className="text-xs text-[#444746] mt-2">
           {mode === 'login'
-            ? '使用管理员发送至你邮箱的账号与 6 位初始密码登录'
-            : '向你的注册邮箱发送 6 位验证码以重置登录密码'}
+            ? '使用邮箱与密码登录个人服务中心'
+            : '通过邮箱接收 6 位验证码重置密码'}
         </p>
 
         {error && (
@@ -133,9 +132,7 @@ export const AuthView: React.FC<Props> = ({ onLoginSuccess }) => {
         {mode === 'login' ? (
           <form onSubmit={handleLogin} className="mt-6 space-y-4">
             <div>
-              <label className="block text-xs font-medium text-[#444746] mb-1.5">
-                邮箱账号（唯一凭证）
-              </label>
+              <label className="block text-xs font-medium text-[#444746] mb-1.5">邮箱</label>
               <div className="relative">
                 <Mail className="w-4 h-4 text-[#747775] absolute left-4 top-1/2 -translate-y-1/2" />
                 <input
@@ -143,14 +140,14 @@ export const AuthView: React.FC<Props> = ({ onLoginSuccess }) => {
                   required
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  placeholder="friend@qq.com"
+                  placeholder="name@qq.com"
                   className="w-full pl-11 pr-4 py-3 rounded-xl border border-[#747775]/50 focus:border-[#0B57D0] focus:ring-2 focus:ring-[#D3E3FD] outline-none text-sm transition"
                 />
               </div>
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-[#444746] mb-1.5">登录密码</label>
+              <label className="block text-xs font-medium text-[#444746] mb-1.5">密码</label>
               <div className="relative">
                 <Lock className="w-4 h-4 text-[#747775] absolute left-4 top-1/2 -translate-y-1/2" />
                 <input
@@ -158,7 +155,7 @@ export const AuthView: React.FC<Props> = ({ onLoginSuccess }) => {
                   required
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder="输入 6 位初始密码或自设密码"
+                  placeholder="输入密码"
                   className="w-full pl-11 pr-4 py-3 rounded-xl border border-[#747775]/50 focus:border-[#0B57D0] focus:ring-2 focus:ring-[#D3E3FD] outline-none text-sm transition"
                 />
               </div>
@@ -172,9 +169,9 @@ export const AuthView: React.FC<Props> = ({ onLoginSuccess }) => {
                   setNotice(null);
                   setMode('reset');
                 }}
-                className="text-sm font-medium text-[#0B57D0] hover:bg-[#F0F4F9] px-3 py-2 rounded-full transition cursor-pointer"
+                className="text-xs font-medium text-[#0B57D0] hover:bg-[#F0F4F9] px-3 py-2 rounded-full transition cursor-pointer"
               >
-                忘记密码 / 修改密码？
+                忘记密码？
               </button>
 
               <button
@@ -182,7 +179,7 @@ export const AuthView: React.FC<Props> = ({ onLoginSuccess }) => {
                 disabled={loading}
                 className="px-6 py-2.5 rounded-full bg-[#0B57D0] hover:bg-[#0842A0] text-white font-medium text-sm inline-flex items-center gap-2 shadow-sm disabled:opacity-50 transition cursor-pointer"
               >
-                {loading ? '正在验证...' : '登录'}
+                {loading ? '登录中...' : '登录'}
                 <ArrowRight className="w-4 h-4" />
               </button>
             </div>
@@ -190,14 +187,14 @@ export const AuthView: React.FC<Props> = ({ onLoginSuccess }) => {
         ) : (
           <form onSubmit={handleResetPassword} className="mt-6 space-y-4">
             <div>
-              <label className="block text-xs font-medium text-[#444746] mb-1.5">你的注册邮箱</label>
+              <label className="block text-xs font-medium text-[#444746] mb-1.5">邮箱</label>
               <div className="flex gap-2">
                 <input
                   type="email"
                   required
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  placeholder="friend@qq.com"
+                  placeholder="name@qq.com"
                   className="flex-1 px-4 py-2.5 rounded-xl border border-[#747775]/50 focus:border-[#0B57D0] outline-none text-sm"
                 />
                 <button
@@ -206,14 +203,14 @@ export const AuthView: React.FC<Props> = ({ onLoginSuccess }) => {
                   disabled={sendingCode}
                   className="px-4 py-2.5 rounded-xl bg-[#D3E3FD] hover:bg-[#C2E7FF] text-[#041E49] font-medium text-xs shrink-0 transition cursor-pointer"
                 >
-                  {sendingCode ? '发送中...' : '获取 6 位验证码'}
+                  {sendingCode ? '发送中...' : '获取验证码'}
                 </button>
               </div>
             </div>
 
             <div>
               <label className="block text-xs font-medium text-[#444746] mb-1.5">
-                邮箱 6 位验证码
+                6 位验证码
               </label>
               <div className="relative">
                 <KeyRound className="w-4 h-4 text-[#747775] absolute left-4 top-1/2 -translate-y-1/2" />
@@ -223,7 +220,7 @@ export const AuthView: React.FC<Props> = ({ onLoginSuccess }) => {
                   maxLength={6}
                   value={code}
                   onChange={(e) => setCode(e.target.value.toUpperCase())}
-                  placeholder="6 位验证码"
+                  placeholder="输入验证码"
                   className="w-full pl-11 pr-4 py-2.5 rounded-xl border border-[#747775]/50 focus:border-[#0B57D0] outline-none text-sm font-mono-google tracking-widest uppercase"
                 />
               </div>
@@ -231,7 +228,7 @@ export const AuthView: React.FC<Props> = ({ onLoginSuccess }) => {
 
             <div>
               <label className="block text-xs font-medium text-[#444746] mb-1.5">
-                设置新密码（至少 6 位）
+                新密码（至少 6 位）
               </label>
               <input
                 type="password"
@@ -252,7 +249,7 @@ export const AuthView: React.FC<Props> = ({ onLoginSuccess }) => {
                   setNotice(null);
                   setMode('login');
                 }}
-                className="text-sm font-medium text-[#0B57D0] hover:bg-[#F0F4F9] px-3 py-2 rounded-full transition cursor-pointer"
+                className="text-xs font-medium text-[#0B57D0] hover:bg-[#F0F4F9] px-3 py-2 rounded-full transition cursor-pointer"
               >
                 返回登录
               </button>
@@ -262,7 +259,7 @@ export const AuthView: React.FC<Props> = ({ onLoginSuccess }) => {
                 disabled={loading}
                 className="px-6 py-2.5 rounded-full bg-[#0B57D0] hover:bg-[#0842A0] text-white font-medium text-sm shadow-sm disabled:opacity-50 transition cursor-pointer"
               >
-                {loading ? '提交中...' : '确认重置密码'}
+                {loading ? '提交中...' : '保存新密码'}
               </button>
             </div>
           </form>
