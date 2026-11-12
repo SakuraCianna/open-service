@@ -1,0 +1,20 @@
+# ============================================================================
+# 子服务 4：好友一起看同步放映室 (SyncTV 容器化编排 + 主服务内置房间系统双支持)
+# ============================================================================
+services:
+  open-service-watch-party:
+    image: synctvorg/synctv:latest
+    container_name: open-service-watch-party
+    restart: unless-stopped
+    environment:
+      - TZ=Asia/Shanghai
+    volumes:
+      - ./data:/root/.synctv
+      - ../../storage/public:/media/public:ro
+    networks:
+      - open-service-net
+
+networks:
+  open-service-net:
+    external: true
+    name: open-service-net

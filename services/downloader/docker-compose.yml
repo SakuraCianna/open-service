@@ -1,0 +1,22 @@
+# ============================================================================
+# 子服务 3：全网音视频无损提取器 (MeTube / yt-dlp + FFmpeg 直存网盘与 Applio 干音库)
+# ============================================================================
+services:
+  open-service-downloader:
+    image: ghcr.io/alexta69/metube:latest
+    container_name: open-service-downloader
+    restart: unless-stopped
+    environment:
+      - DOWNLOAD_DIR=/downloads
+      - STATE_DIR=/downloads/.metube
+      - URL_PREFIX=/downloader
+      - DEFAULT_THEME=auto
+    volumes:
+      - ../../storage/users:/downloads
+    networks:
+      - open-service-net
+
+networks:
+  open-service-net:
+    external: true
+    name: open-service-net

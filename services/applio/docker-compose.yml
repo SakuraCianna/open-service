@@ -1,5 +1,5 @@
 # ============================================================================
-# 子服务 2：Applio AI 语音工坊（单人独占 GPU 沙盒 + 动态软链绑定好友网盘目录）
+# 子服务 2：Applio AI 语音工坊（内置 UVR5 人声伴奏分离插件 + 单人独占 GPU 沙盒）
 # ============================================================================
 services:
   open-service-applio:
@@ -11,12 +11,12 @@ services:
       - GRADIO_SERVER_NAME=0.0.0.0
       - GRADIO_SERVER_PORT=7860
       - GRADIO_ROOT_PATH=/applio
+      - UVR_OUTPUT_DIR=/app/assets/audios
     volumes:
-      # 沙盒启动脚本：启动时读取 active_applio_user.txt 并将 logs/audios/outputs 指向当前占用者的网盘目录
       - ./entrypoint-sandbox.sh:/app/entrypoint-sandbox.sh:ro
-      # 挂载物理存储池（含公共底模只读池与用户网盘目录）
       - ../../storage:/app/storage
       - ../../storage/public/applio_pretrained:/app/rvc/models/pretraineds:ro
+      - ../../storage/public/uvr5_models:/app/rvc/models/uvr5:ro
     deploy:
       resources:
         reservations:

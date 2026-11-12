@@ -29,6 +29,9 @@ import {
   ExternalLink,
   Lock,
   Unlock,
+  Tv,
+  DownloadCloud,
+  Wrench,
 } from 'lucide-react';
 import {
   AdminUserItem,
@@ -42,8 +45,11 @@ import {
 import { computeFileSha256, formatBytes } from './utils/sha256';
 import { AuthView } from './components/AuthView';
 import { PublicShareView } from './components/PublicShareView';
+import { WatchPartyView } from './components/WatchPartyView';
+import { DownloaderView } from './components/DownloaderView';
+import { ToolboxView } from './components/ToolboxView';
 
-type TabKey = 'drive' | 'services' | 'monitor' | 'users';
+type TabKey = 'drive' | 'watch' | 'downloader' | 'toolbox' | 'services' | 'monitor' | 'users';
 
 export const App: React.FC = () => {
   // 检查当前 URL 是否为免登录公开分享提取页 `/s/:token`
@@ -55,9 +61,15 @@ export const App: React.FC = () => {
     }
   }
 
+  const initialWatchRoomCode = path.startsWith('/watch/')
+    ? path.slice(7).split('/')[0] || null
+    : null;
+
   const [user, setUser] = useState<SessionUser | null>(null);
   const [authChecking, setAuthChecking] = useState(true);
-  const [activeTab, setActiveTab] = useState<TabKey>('drive');
+  const [activeTab, setActiveTab] = useState<TabKey>(
+    initialWatchRoomCode ? 'watch' : 'drive'
+  );
 
   // 实时监控快照
   const [monitor, setMonitor] = useState<MonitorSnapshot | null>(null);
@@ -110,7 +122,9 @@ export const App: React.FC = () => {
         if (res.ok) {
           const u = await res.json();
           setUser(u);
-          if (u.role === 'admin') {
+          if (initialWatchRoomCode) {
+            setActiveTab('watch');
+          } else if (u.role === 'admin') {
             setActiveTab('monitor');
           }
         }
@@ -629,6 +643,42 @@ export const App: React.FC = () => {
           </button>
 
           <button
+            onClick={() => setActiveTab('watch')}
+            className={`w-full flex items-center gap-3 px-4 py-3 rounded-full text-sm font-medium transition cursor-pointer ${
+              activeTab === 'watch'
+                ? 'bg-[#D3E3FD] text-[#041E49]'
+                : 'text-[#444746] hover:bg-[#E9EEF6]'
+            }`}
+          >
+            <Tv className="w-4 h-4" />
+            好友一起看放映室
+          </button>
+
+          <button
+            onClick={() => setActiveTab('downloader')}
+            className={`w-full flex items-center gap-3 px-4 py-3 rounded-full text-sm font-medium transition cursor-pointer ${
+              activeTab === 'downloader'
+                ? 'bg-[#D3E3FD] text-[#041E49]'
+                : 'text-[#444746] hover:bg-[#E9EEF6]'
+            }`}
+          >
+            <DownloadCloud className="w-4 h-4" />
+            音视频提取直存网盘
+          </button>
+
+          <button
+            onClick={() => setActiveTab('toolbox')}
+            className={`w-full flex items-center gap-3 px-4 py-3 rounded-full text-sm font-medium transition cursor-pointer ${
+              activeTab === 'toolbox'
+                ? 'bg-[#D3E3FD] text-[#041E49]'
+                : 'text-[#444746] hover:bg-[#E9EEF6]'
+            }`}
+          >
+            <Wrench className="w-4 h-4" />
+            全能私享工具箱
+          </button>
+
+          <button
             onClick={() => setActiveTab('services')}
             className={`w-full flex items-center gap-3 px-4 py-3 rounded-full text-sm font-medium transition cursor-pointer ${
               activeTab === 'services'
@@ -637,7 +687,7 @@ export const App: React.FC = () => {
             }`}
           >
             <Sparkles className="w-4 h-4" />
-            子服务与 Applio 工坊
+            Applio + UVR5 工坊
           </button>
 
           <button
@@ -1035,6 +1085,36 @@ export const App: React.FC = () => {
               )}
             </div>
           )}
+
+          {/* ================================================================
+              TAB: 好友一起看同步放映室 (6位房间号 + 分享直达 + WebSocket 同步)
+             ================================================================ */}
+          {activeTab === 'watch' && (
+            <WatchPartyView
+              user={user}
+              initialRoomCode={initialWatchRoomCode}
+              notify={notify}
+            />
+          )}
+
+          {/* ================================================================
+              TAB: 全网音视频无损提取直存网盘
+             ================================================================ */}
+          {activeTab === 'downloader' && (
+            <DownloaderView
+              notify={notify}
+              onOpenDriveFolder={(folder) => {
+                setDriveScope('personal');
+                setCurrentPath(folder);
+                setActiveTab('drive');
+              }}
+            />
+          )}
+
+          {/* ================================================================
+              TAB: 全能私享工具箱
+             ================================================================ */}
+          {activeTab === 'toolbox' && <ToolboxView notify={notify} />}
 
           {/* ================================================================
               TAB 2: 子服务与 Applio AI 语音工坊（单人沙盒锁 + 网盘联动）

@@ -1,3 +1,4 @@
+mod features;
 mod mail;
 mod monitor;
 
@@ -56,6 +57,8 @@ pub struct AppState {
     pub smtp: SmtpConfig,
     pub hw_monitor: Arc<HardwareMonitor>,
     pub active_tasks: Arc<DashMap<String, ActiveTaskInfo>>,
+    pub watch_rooms: Arc<DashMap<String, features::WatchRoomInternal>>,
+    pub extract_tasks: Arc<DashMap<String, features::DownloadExtractTask>>,
     pub drive_internal_url: String,
     pub http_client: reqwest::Client,
     pub default_user_quota_gb: i64,
@@ -148,7 +151,10 @@ fn verify_password(raw: &str, hash_str: &str) -> bool {
 /// 确保用户的物理隔离网盘目录及 Applio 联动目录已创建
 async fn ensure_user_storage_dirs(storage_root: &Path, storage_dir: &str) {
     let user_root = storage_root.join("users").join(storage_dir);
-    let _ = tokio::fs::create_dir_all(user_root.join("applio").join("audios")).await;
+    // 确保用户的物理隔离网盘目录及 Applio / UVR5 / 下载目录已创建
+    let _ = tokio::fs::create_dir_all(user_root.join("downloads")).await;
+    let _ = tokio::fs::create_dir_all(user_root.join("applio").join("audios").join("uvr_vocals")).await;
+    let _ = tokio::fs::create_dir_all(user_root.join("applio").join("audios").join("uvr_instrumentals")).await;
     let _ = tokio::fs::create_dir_all(user_root.join("applio").join("models")).await;
     let _ = tokio::fs::create_dir_all(user_root.join("applio").join("outputs")).await;
     let _ = tokio::fs::create_dir_all(user_root.join("applio").join("datasets")).await;
@@ -1346,14 +1352,26 @@ async fn init_core_db(pool: &SqlitePool, storage_root: &Path) -> Result<(), sqlx
         .and_then(|s| s.parse::<i64>().ok())
         .unwrap_or(30);
 
-    // 注册默认子服务：1. 个人隔离网盘 (drive)  2. Applio 语音克隆工坊 (applio)
+    // 注册全部 5 个核心子服务：1. 网盘  2. Applio (内置 UVR5 插件)  3. 音视频提取器  4. 一起看放映室  5. 全能工具箱
     sqlx::query(
         r#"
-        INSERT OR IGNORE INTO managed_services (
-            service_id, display_name, description, container_name, enabled, is_exclusive, idle_timeout_minutes
+        INSERT OR REPLACE INTO managed_services (
+            service_id, display_name, description, container_name, enabled, is_exclusive, idle_timeout_minutes,
+            occupied_by_email, occupied_since, last_active_at
         ) VALUES
-        ('drive', 'Google Drive 个人隔离网盘', '支持 8MB 分片断点续传、SHA-256 完整性校验、多级文件夹与 7 天免密公开分享', 'open-service-drive', 1, 0, 0),
-        ('applio', 'Applio AI 语音克隆工坊', '基于 RTX 4060 (8GB) 的 RVC 语音推理与训练服务，自动挂载个人网盘 applio 目录，闲置 30 分钟自动休眠', 'open-service-applio', 1, 1, ?)
+        ('drive', 'Google Drive 个人隔离网盘', '支持 8MB 分片断点续传、SHA-256 完整性校验、多级文件夹与 7 天免密公开分享', 'open-service-drive',
+            COALESCE((SELECT enabled FROM managed_services WHERE service_id = 'drive'), 1), 0, 0, NULL, NULL, NULL),
+        ('applio', 'Applio AI 语音工坊 (内置 UVR5 人声分离)', '集成 UVR5 干音伴奏分离插件与 RVC 语音推理训练，自动软链绑定个人网盘 applio 目录，闲置 30 分钟自动休眠释放 8G 显存', 'open-service-applio',
+            COALESCE((SELECT enabled FROM managed_services WHERE service_id = 'applio'), 1), 1, ?,
+            (SELECT occupied_by_email FROM managed_services WHERE service_id = 'applio'),
+            (SELECT occupied_since FROM managed_services WHERE service_id = 'applio'),
+            (SELECT last_active_at FROM managed_services WHERE service_id = 'applio')),
+        ('downloader', '全网音视频无损提取直存网盘', '支持提取 B站 / YouTube / 音乐链接或媒体直链为 WAV/FLAC/MP3/MP4，可一键直存个人网盘或 Applio 干音库', 'open-service-downloader',
+            COALESCE((SELECT enabled FROM managed_services WHERE service_id = 'downloader'), 1), 0, 0, NULL, NULL, NULL),
+        ('watch_party', '好友一起看同步放映室', '生成 6 位房间号与一键邀请链接，直接选网盘或公共区视频，WebSocket 毫秒级同步播放/暂停/进度条与实时弹幕聊天', 'open-service-watch-party',
+            COALESCE((SELECT enabled FROM managed_services WHERE service_id = 'watch_party'), 1), 0, 0, NULL, NULL, NULL),
+        ('toolbox', '全能私享工具箱 (FFmpeg / PDF / 瑞士军刀)', '涵盖网盘音视频转码、Applio 干音切片、UVR 人声伴奏混音合成、Stirling-PDF 文档处理及常用开发/二维码工具', 'open-service-toolbox',
+            COALESCE((SELECT enabled FROM managed_services WHERE service_id = 'toolbox'), 1), 0, 0, NULL, NULL, NULL)
         "#,
     )
     .bind(idle_timeout)
@@ -1465,6 +1483,8 @@ async fn main() {
         smtp: SmtpConfig::from_env(),
         hw_monitor: HardwareMonitor::new(),
         active_tasks: Arc::new(DashMap::new()),
+        watch_rooms: Arc::new(DashMap::new()),
+        extract_tasks: Arc::new(DashMap::new()),
         drive_internal_url,
         http_client: reqwest::Client::new(),
         default_user_quota_gb,
@@ -1548,6 +1568,15 @@ async fn main() {
         .route("/internal/activity", post(internal_report_activity))
         .route("/api/monitor/snapshot", get(monitor_snapshot_handler))
         .route("/api/monitor/ws", get(monitor_ws_handler))
+        // 好友一起看同步放映室 (6位房间号 + 分享链接 + WebSocket 同步)
+        .route("/api/watch/rooms", get(features::list_watch_rooms).post(features::create_watch_room))
+        .route("/api/watch/rooms/:code", get(features::get_watch_room).delete(features::delete_watch_room))
+        .route("/api/watch/rooms/:code/stream", get(features::stream_watch_room_video))
+        .route("/api/watch/ws/:code", get(features::watch_room_ws))
+        // 全网音视频无损提取直存网盘
+        .route("/api/downloader/tasks", get(features::list_extract_tasks).post(features::create_extract_task))
+        // 全能工具箱：服务端 FFmpeg 音视频转码 / 干音切片 / 人声伴奏混音
+        .route("/api/toolbox/media", post(features::run_media_toolbox))
         // 透明代理网盘子服务路由
         .route("/api/drive/*path", axum::routing::any(proxy_to_drive))
         .route("/api/public/share/*path", axum::routing::any(proxy_to_drive))

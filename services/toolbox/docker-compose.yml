@@ -1,0 +1,28 @@
+# ============================================================================
+# 子服务 5：全能私享工具箱 (Stirling-PDF 全能文档处理 + IT-Tools 瑞士军刀)
+# ============================================================================
+services:
+  open-service-toolbox:
+    image: frooodle/s-pdf:latest
+    container_name: open-service-toolbox
+    restart: unless-stopped
+    environment:
+      - DOCKER_ENABLE_SECURITY=false
+      - SYSTEM_DEFAULTLOCALE=zh-CN
+      - UI_APPNAME=Open-Service PDF 与全能工具箱
+    volumes:
+      - ./data/configs:/configs
+    networks:
+      - open-service-net
+
+  open-service-it-tools:
+    image: corentinth/it-tools:latest
+    container_name: open-service-it-tools
+    restart: unless-stopped
+    networks:
+      - open-service-net
+
+networks:
+  open-service-net:
+    external: true
+    name: open-service-net
