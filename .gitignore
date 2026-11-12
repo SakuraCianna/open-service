@@ -1,0 +1,13 @@
+.env
+target/
+node_modules/
+dist/
+*.db
+*.db-shm
+*.db-wal
+gateway/data/
+services/drive/data/
+storage/users/*
+!storage/users/.gitkeep
+storage/public/*
+!storage/public/.gitkeep
