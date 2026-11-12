@@ -28,7 +28,7 @@ impl SmtpConfig {
             from_name: std::env::var("SMTP_FROM_NAME")
                 .unwrap_or_else(|_| "Open-Service 服务中心".to_string()),
             public_base_url: std::env::var("PUBLIC_BASE_URL")
-                .unwrap_or_else(|_| "http://localhost:8080".to_string()),
+                .unwrap_or_else(|_| "http://localhost:52114".to_string()),
         }
     }
 
@@ -171,36 +171,26 @@ impl SmtpConfig {
 
         let creds = Credentials::new(self.username.clone(), self.auth_code.clone());
 
-        let mailer = AsyncSmtpTransport::<Tokio1Executor>::Wrapper::new(
-            if self.port == 465 {
-                AsyncSmtpTransport::<Tokio1Executor>::relay(&self.host)
-                    .map_err(|e| format!("连接 SMTP 失败: {e}"))?
-                    .port(self.port)
-                    .credentials(creds)
-                    .build()
-            } else {
-                AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(&self.host)
-                    .map_err(|e| format!("连接 STARTTLS SMTP 失败: {e}"))?
-                    .port(self.port)
-                    .credentials(creds)
-                    .build()
-            },
-        );
+        let mailer = if self.port == 465 {
+            AsyncSmtpTransport::<Tokio1Executor>::relay(&self.host)
+                .map_err(|e| format!("连接 SMTP 失败: {e}"))?
+                .port(self.port)
+                .credentials(creds)
+                .build()
+        } else {
+            AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(&self.host)
+                .map_err(|e| format!("连接 STARTTLS SMTP 失败: {e}"))?
+                .port(self.port)
+                .credentials(creds)
+                .build()
+        };
 
         mailer
-            .0
             .send(email)
             .await
             .map_err(|e| format!("QQ 邮箱 SMTP 发送失败: {e}"))?;
 
         info!("成功通过 QQ 邮箱发送邮件至 {}", recipient_email);
         Ok(())
-    }
-}
-
-struct Wrapper<T>(T);
-impl<T> Wrapper<T> {
-    fn new(inner: T) -> Self {
-        Self(inner)
     }
 }

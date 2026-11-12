@@ -1,0 +1,72 @@
+name: open-service
+
+services:
+  # 1. Caddy 统一入口网关 (映射至 Tailscale Funnel)
+  open-service-gateway:
+    image: caddy:2-alpine
+    container_name: open-service-gateway
+    restart: unless-stopped
+    ports:
+      - "${GATEWAY_HTTP_PORT:-52114}:80"
+    volumes:
+      - ./gateway/Caddyfile:/etc/caddy/Caddyfile:ro
+    depends_on:
+      - open-service-core
+      - open-service-drive
+    networks:
+      - open-service-net
+
+  # 2. 主服务 (Rust + React/TS Google M3 控制台 + 统一认证 + QQ邮箱发号 + 硬件与子服务监控)
+  open-service-core:
+    build:
+      context: .
+      dockerfile: gateway/Dockerfile
+    container_name: open-service-core
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      - CORE_INTERNAL_PORT=3000
+      - STORAGE_ROOT_PATH=/app/storage
+      - CORE_DATA_DIR=/app/data
+      - CORE_DATABASE_URL=sqlite:///app/data/core.db?mode=rwc
+      - DRIVE_INTERNAL_URL=http://open-service-drive:3001
+    volumes:
+      - ./storage:/app/storage
+      - ./gateway/data:/app/data
+      - /var/run/docker.sock:/var/run/docker.sock
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu, utility]
+    networks:
+      - open-service-net
+
+  # 3. 独立网盘子服务 (Rust 64KB 流式分片断点续传 + SHA-256 校验 + HTTP Range 下载 + 7天免密分享)
+  open-service-drive:
+    build:
+      context: .
+      dockerfile: services/drive/Dockerfile
+    container_name: open-service-drive
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      - CORE_INTERNAL_PORT=3000
+      - STORAGE_ROOT_PATH=/app/storage
+      - DRIVE_DATA_DIR=/app/data
+      - DRIVE_DATABASE_URL=sqlite:///app/data/drive.db?mode=rwc
+      - CORE_INTERNAL_URL=http://open-service-core:3000
+    volumes:
+      - ./storage:/app/storage
+      - ./services/drive/data:/app/data
+    networks:
+      - open-service-net
+
+networks:
+  open-service-net:
+    name: open-service-net
+    driver: bridge

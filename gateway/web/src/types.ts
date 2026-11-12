@@ -1,0 +1,119 @@
+export interface SessionUser {
+  id: number;
+  email: string;
+  storage_dir: string;
+  role: 'admin' | 'user';
+  quota_gb: number;
+}
+
+export interface GpuMetrics {
+  available: boolean;
+  name: string;
+  utilization_pct: number;
+  vram_used_mib: number;
+  vram_total_mib: number;
+  temperature_c: number;
+  power_draw_w: number;
+}
+
+export interface SystemMetrics {
+  cpu_brand: string;
+  cpu_cores: number;
+  cpu_usage_pct: number;
+  mem_used_bytes: number;
+  mem_total_bytes: number;
+  disk_used_bytes: number;
+  disk_total_bytes: number;
+  gpu: GpuMetrics;
+}
+
+export interface ContainerLiveStats {
+  running: boolean;
+  status_text: string;
+  cpu_pct: string;
+  mem_usage: string;
+  net_io: string;
+}
+
+export interface ServiceStatusView {
+  service_id: string;
+  display_name: string;
+  description: string;
+  container_name: string;
+  enabled: boolean;
+  is_exclusive: boolean;
+  idle_timeout_minutes: number;
+  occupied_by_email: string | null;
+  occupied_since: number | null;
+  last_active_at: number | null;
+  container: ContainerLiveStats;
+}
+
+export interface ActiveTaskInfo {
+  email: string;
+  service_id: string;
+  task: string;
+  updated_at: number;
+}
+
+export interface MonitorSnapshot {
+  timestamp: number;
+  system: SystemMetrics;
+  services: ServiceStatusView[];
+  active_tasks: ActiveTaskInfo[];
+}
+
+export interface FileItem {
+  name: string;
+  rel_path: string;
+  is_dir: boolean;
+  size: number;
+  modified_at: number;
+}
+
+export interface ListFilesResponse {
+  scope: 'personal' | 'public';
+  current_path: string;
+  used_bytes: number;
+  quota_bytes: number;
+  items: FileItem[];
+}
+
+export interface ShareItem {
+  token: string;
+  owner_email: string;
+  scope: string;
+  filename: string;
+  file_rel_path: string;
+  file_size: number;
+  file_sha256: string;
+  download_count: number;
+  created_at: number;
+  expires_at: number;
+}
+
+export interface AdminUserItem {
+  id: number;
+  email: string;
+  storage_dir: string;
+  role: string;
+  quota_gb: number;
+  used_bytes: number;
+  is_active: boolean;
+  created_at: number;
+  current_task: ActiveTaskInfo | null;
+}
+
+export interface UploadTaskProgress {
+  id: string;
+  file: File;
+  scope: 'personal' | 'public';
+  targetDir: string;
+  status: 'hashing' | 'uploading' | 'paused' | 'verifying' | 'completed' | 'error';
+  progressPct: number;
+  uploadedChunks: number;
+  totalChunks: number;
+  speedBytesPerSec: number;
+  sha256?: string;
+  errorMsg?: string;
+}
