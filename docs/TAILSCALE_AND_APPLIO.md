@@ -4,7 +4,7 @@
 
 ## 一、 Tailscale Funnel 配置指南（把本地网关映射到公网）
 
-在我们的架构中，所有服务统一由 `open-service-gateway`（Caddy 容器，默认映射在宿主机 `127.0.0.1:52114`）对外提供入口，因此 Tailscale Funnel **只需要将本地 52114 端口映射到公网 HTTPS (443)** 即可把门户、网盘、免密分享链接和 Applio 全部安全暴露出去。
+在我们的架构中，所有服务统一由 `open-service-gateway`（Caddy 容器，默认映射在宿主机 `127.0.0.1:21021`）对外提供入口，因此 Tailscale Funnel **只需要将本地 21021 端口映射到公网 HTTPS (443)** 即可把门户、网盘、免密分享链接和 Applio 全部安全暴露出去。
 
 ### 第 1 步：在 Tailscale 网页控制台开启 HTTPS 与 Funnel 权限（仅需操作一次）
 1. 打开 [Tailscale Admin Console - DNS](https://login.tailscale.com/admin/dns)：
@@ -18,9 +18,9 @@
 ```powershell
 .\manage.ps1 funnel
 ```
-或者直接运行原生命令（将本机 `52114` 端口映射到公网标准 HTTPS 端口）：
+或者直接运行原生命令（将本机 `21021` 端口映射到公网标准 HTTPS 端口）：
 ```powershell
-tailscale funnel --bg 52114
+tailscale funnel --bg 21021
 ```
 执行后终端会输出你的专属公网地址，例如：
 `https://my-windows.tail12345.ts.net/`

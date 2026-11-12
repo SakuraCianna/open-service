@@ -1558,26 +1558,13 @@ async fn main() {
     let port = std::env::var("CORE_INTERNAL_PORT")
         .ok()
         .and_then(|s| s.parse::<u16>().ok())
-        .unwrap_or(52114);
+        .unwrap_or(21021);
 
     let addr = SocketAddr::from(([0, 0, 0, 0], port));
-    let listener = match tokio::net::TcpListener::bind(addr).await {
-        Ok(l) => {
-            info!("open-service-core listening on http://localhost:{}", port);
-            l
-        }
-        Err(e) => {
-            let fallback_port = 42114u16;
-            warn!(
-                "端口 {} 绑定失败 ({}) —— 该端口位于当前 Windows Hyper-V/WSL2 保留端口区间 (52065-52164) 内，已自动回退监听 http://localhost:{}",
-                port, e, fallback_port
-            );
-            let fb_addr = SocketAddr::from(([0, 0, 0, 0], fallback_port));
-            tokio::net::TcpListener::bind(fb_addr)
-                .await
-                .expect("Failed to bind fallback port 42114")
-        }
-    };
+    let listener = tokio::net::TcpListener::bind(addr)
+        .await
+        .expect("Failed to bind open-service-core port");
+    info!("open-service-core listening on http://localhost:{}", port);
     if let Err(e) = axum::serve(listener, app).await {
         error!("core server error: {}", e);
     }

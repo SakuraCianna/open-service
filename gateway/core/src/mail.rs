@@ -28,7 +28,7 @@ impl SmtpConfig {
             from_name: std::env::var("SMTP_FROM_NAME")
                 .unwrap_or_else(|_| "Open-Service 服务中心".to_string()),
             public_base_url: std::env::var("PUBLIC_BASE_URL")
-                .unwrap_or_else(|_| "http://localhost:52114".to_string()),
+                .unwrap_or_else(|_| "http://localhost:21021".to_string()),
         }
     }
 

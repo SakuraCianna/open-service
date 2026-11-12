@@ -14,7 +14,7 @@ switch ($Action) {
         Pop-Location
     }
     "up" {
-        Write-Host "==> 启动 Open-Service 全容器编排栈 (端口 52114)..." -ForegroundColor Green
+        Write-Host "==> 启动 Open-Service 全容器编排栈 (端口 21021)..." -ForegroundColor Green
         docker compose up -d --build
         docker compose ps
     }
@@ -23,8 +23,8 @@ switch ($Action) {
         docker compose down
     }
     "funnel" {
-        Write-Host "==> 开启 Tailscale Funnel 公网映射 (将本地 52114 端口映射至公网 HTTPS)..." -ForegroundColor Magenta
-        tailscale funnel --bg 52114
+        Write-Host "==> 开启 Tailscale Funnel 公网映射 (将本地 21021 端口映射至公网 HTTPS)..." -ForegroundColor Magenta
+        tailscale funnel --bg 21021
         tailscale funnel status
     }
     "update-applio" {
