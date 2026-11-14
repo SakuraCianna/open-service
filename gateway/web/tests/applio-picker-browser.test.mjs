@@ -52,8 +52,8 @@ test('Applio portal picker uses private Drive, native acknowledgements and isola
   for (const key of ['TEMP', 'TMP', 'TMPDIR']) process.env[key] = profile;
   const fixturePath = path.join(web, '__applio_picker_fixture__.tsx');
   const fixture = `import React,{useState}from'react';import{createRoot}from'react-dom/client';import{ApplioView}from'/src/components/ApplioView';import{changeLocale,displayMessage}from'/src/i18n';import'/src/index.css';
-    window.__notices=[];window.__locale=changeLocale;
-    function Fixture(){const[email,setEmail]=useState(${JSON.stringify(firstOwner)});const[visible,setVisible]=useState(true);window.__owner=setEmail;window.__visible=setVisible;return <main style={{padding:12}}>{visible&&<ApplioView userEmail={email} notify={(type,text)=>window.__notices.push({type,text:displayMessage(text)})} onQuickUpload={async(file,target)=>{const bytes=Array.from(new Uint8Array(await file.slice(0,8).arrayBuffer()));const response=await fetch('/__picker-upload',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:file.name,relative:file.webkitRelativePath,size:file.size,target,owner:email,bytes})});const data=await response.json();if(!response.ok)throw Error(data.error);return data;}}/>}</main>};createRoot(document.getElementById('root')).render(<React.StrictMode><Fixture/></React.StrictMode>);`;
+    window.__notices=[];window.__handled=[];window.__locale=changeLocale;
+    function Fixture(){const[email,setEmail]=useState(${JSON.stringify(firstOwner)});const[visible,setVisible]=useState(true);const[pending,setPending]=useState(null);window.__owner=setEmail;window.__visible=setVisible;window.__pending=setPending;return <main style={{padding:12}}>{visible&&<ApplioView userEmail={email} pendingAudio={pending} onAudioHandled={id=>{window.__handled.push(id);setPending(null);}} notify={(type,text)=>window.__notices.push({type,text:displayMessage(text)})} onQuickUpload={async(file,target)=>{const bytes=Array.from(new Uint8Array(await file.slice(0,8).arrayBuffer()));const response=await fetch('/__picker-upload',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:file.name,relative:file.webkitRelativePath,size:file.size,target,owner:email,bytes})});const data=await response.json();if(!response.ok)throw Error(data.error);return data;}}/>}</main>};createRoot(document.getElementById('root')).render(<React.StrictMode><Fixture/></React.StrictMode>);`;
   const listings = new Map([
     ['', [entry('Library', '', true), entry('applio', '', true), entry('root.pth'), entry('root.onnx'), entry('voice.index'), entry('song.wav'), entry('notes.pdf'), { ...entry('unsafe.pth'), rel_path: '../unsafe.pth' }]],
     ['applio', [entry('datasets', 'applio', true), entry('audios', 'applio', true)]],
@@ -65,6 +65,8 @@ test('Applio portal picker uses private Drive, native acknowledgements and isola
     ['Library/Samples/nested', [entry('second.flac', 'Library/Samples/nested')]],
   ]);
   let owner = firstOwner, runtimeId = 'runtime-one', frameGeneration = 0;
+  let runtimeMode = 'ready', published = false, nextStartFailure = false, holdStarts = false;
+  const heldStarts = [];
   let nextListFailure = false, nextImportFailure = false, holdImports = false, holdUploads = false, holdListPath = null, nextImportResult = null;
   const calls = [], heldImports = [], heldUploads = [], heldLists = [], responses = new Set(), errors = [], external = [];
   const reply = (response, data, status = 200) => { responses.delete(response); if (!response.destroyed) { response.writeHead(status, { 'Content-Type': 'application/json' }); response.end(JSON.stringify(data)); } };
@@ -76,10 +78,11 @@ test('Applio portal picker uses private Drive, native acknowledgements and isola
     return { ok: true, rel_path: prefix + collisionName, is_dir: directory };
   };
   const nativeHtml = () => `<!doctype html><html lang="en"><body style="font:16px sans-serif;padding:24px"><h1>Native picker message fixture</h1><p>Applio iframe message contract; no backend or GPU inference.</p><script>
-    window.__generation=${++frameGeneration};window.__received=[];window.__autoAck=false;
+    window.__generation=${++frameGeneration};window.__received=[];window.__uvr=[];window.__autoAck=false;
     window.__pick=data=>parent.postMessage({type:'open-service:pick-file',...data},location.origin);
     window.__answer=(requestId,target,ok)=>parent.postMessage({type:'open-service:file-selected',requestId,target,ok},location.origin);
     window.addEventListener('message',event=>{if(event.origin!==location.origin||event.source!==parent||event.data?.type!=='open-service:file-picked')return;window.__received.push(event.data);if(!event.data.cancelled&&window.__autoAck)window.__answer(event.data.requestId,event.data.target,true);});
+    window.addEventListener('message',event=>{if(event.origin!==location.origin||event.source!==parent||event.data?.type!=='open-service:uvr-select')return;window.__uvr.push(event.data);parent.postMessage({type:'open-service:uvr-selected',requestId:event.data.requestId,ok:true},location.origin);});
     </script></body></html>`;
   const server = await createServer({ configFile: false, root: web, plugins: [react(), tailwindcss(), {
     name: 'applio-picker-fixture',
@@ -89,7 +92,7 @@ test('Applio portal picker uses private Drive, native acknowledgements and isola
       try {
         const url = new URL(request.url, 'http://fixture.invalid');
         if (url.pathname === '/__applio-picker') {
-          response.setHeader('Content-Type', 'text/html'); response.end(await vite.transformIndexHtml(url.pathname, '<!doctype html><html><body><div id="root"></div><script type="module" src="/__applio_picker_fixture__.tsx"></script></body></html>')); return;
+          response.setHeader('Content-Type', 'text/html'); response.end(await vite.transformIndexHtml(url.pathname, '<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div><script type="module" src="/__applio_picker_fixture__.tsx"></script></body></html>')); return;
         }
         if (url.pathname === '/applio/gradio/') { response.setHeader('Content-Type', 'text/html'); response.end(nativeHtml()); return; }
         if (!url.pathname.startsWith('/api/') && url.pathname !== '/__picker-upload') return next();
@@ -97,7 +100,26 @@ test('Applio portal picker uses private Drive, native acknowledgements and isola
         const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : null;
         const call = { path: url.pathname, method: request.method, query: Object.fromEntries(url.searchParams), body, owner, runtimeId };
         calls.push(call);
-        if (url.pathname === '/api/applio/workspace' && request.method === 'GET') return reply(response, { occupied_by_email: owner, gradio_running: true, runtime_state: 'ready', runtime_id: runtimeId, container_status: 'running', container_note: '', models: [] });
+        if (url.pathname === '/api/applio/workspace' && request.method === 'GET') return reply(response, {
+          occupied_by_email: runtimeMode === 'stopped' ? null : runtimeMode === 'other' ? 'other-owner@example.invalid' : owner,
+          gradio_running: runtimeMode === 'ready', runtime_state: runtimeMode === 'stopped' ? 'stopped' : 'ready',
+          runtime_id: runtimeMode === 'stopped' ? null : runtimeId, container_status: runtimeMode === 'stopped' ? 'Stopped' : 'running', container_note: '', models: [
+            { name: 'downloaded.pth', rel_path: 'applio/models/downloaded.pth', scope: 'personal', size: 10, origin: 'downloaded', can_publish: true, published, model_id: 'downloaded-model' },
+            { name: 'private.pth', rel_path: 'applio/models/private.pth', scope: 'personal', size: 10, origin: 'private', can_publish: false },
+            { name: 'public.pth', rel_path: 'applio_models/other/public.pth', scope: 'public', size: 10, published: true },
+          ],
+        });
+        if (url.pathname === '/api/applio/runtime' && request.method === 'POST') {
+          if (body.action === 'start_docker') {
+            if (nextStartFailure) { nextStartFailure = false; return reply(response, { error: 'Fixture startup failed' }, 503); }
+            if (holdStarts) { responses.add(response); heldStarts.push({ response }); return; }
+            runtimeMode = 'ready'; runtimeId = 'manual-runtime-' + frameGeneration;
+          } else if (body.action === 'stop_docker') runtimeMode = 'stopped';
+          else throw Error('Unexpected runtime action');
+          return reply(response, { ok: true });
+        }
+        if (url.pathname === '/api/applio/models/publish' && request.method === 'POST') { assert.equal(body.rel_path, 'applio/models/downloaded.pth'); published = true; return reply(response, { ok: true }); }
+        if (url.pathname === '/api/applio/models/unpublish' && request.method === 'POST') { assert.equal(body.model_id, 'downloaded-model'); published = false; return reply(response, { ok: true }); }
         if (url.pathname === '/api/drive/files' && request.method === 'GET') {
           assert.equal(url.searchParams.get('scope'), 'personal'); const current = url.searchParams.get('path');
           assert.ok(listings.has(current), `Unexpected synthetic folder: ${current}`);
@@ -331,8 +353,121 @@ test('Applio portal picker uses private Drive, native acknowledgements and isola
         await cancel();
       }
     });
+
+    let offlineCase = 0;
+    const freshOffline = async (mode = 'stopped') => {
+      owner = firstOwner; runtimeMode = mode; published = false; holdImports = false; holdUploads = false;
+      await page.send('Page.navigate', { url: `${origin}/__applio-picker?offline=${++offlineCase}` });
+      await waitFor(`document.querySelector('[data-testid="applio-offline-import"]')!==null&&document.querySelector('[data-model-key="personal:applio/models/downloaded.pth"]')!==null`);
+      await waitFor(`!document.body.innerText.includes('正在连接 Applio')`);
+    };
+    const pickTarget = async target => {
+      await click(`document.querySelector('button[role="combobox"][aria-label="导入类型"]')`);
+      await click(`document.querySelector('[role="listbox"] [data-value="${target}"]')`);
+    };
+    const openOfflineDrive = async () => {
+      await click(`document.querySelector('[data-testid="applio-import-drive"]')`);
+      await waitFor(`${item('root.pth')}!==null`);
+    };
+
+    await t.test('idle and occupied workspaces allow private model management without starting a container', async () => {
+      const starts = count('/api/applio/runtime');
+      for (const mode of ['stopped', 'other']) {
+        await freshOffline(mode);
+        assert.equal(await evaluate(`document.querySelector('iframe')===null`), true);
+        assert.equal(await evaluate(`document.querySelector('[data-testid="applio-start-workspace"]')!==null`), mode === 'stopped');
+        assert.equal(await evaluate(`document.querySelector('[data-model-key="personal:applio/models/private.pth"] [role="switch"]')===null`), true);
+        const toggle = `document.querySelector('[data-model-key="personal:applio/models/downloaded.pth"] [role="switch"]')`;
+        await click(toggle); await waitFor(`${toggle}?.getAttribute('aria-checked')==='true'`);
+        await click(toggle); await waitFor(`${toggle}?.getAttribute('aria-checked')==='false'`);
+        const downloads = count('/api/applio/models/download');
+        await evaluate(`(()=>{const input=document.querySelector('#applio-model-url');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'https://example.invalid/model.zip');input.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+        await waitFor(`document.querySelector('#applio-model-url').value==='https://example.invalid/model.zip'`);
+        assert.equal(await evaluate(`document.querySelector('#applio-model-url').form.querySelector('button[type="submit"]').disabled`), true);
+        await evaluate(`document.querySelector('#applio-model-url').form.requestSubmit()`); await pause(60);
+        assert.equal(count('/api/applio/models/download'), downloads, 'An offline model URL never invokes the runtime downloader');
+        await openOfflineDrive(); await click(item('root.pth')); await closed();
+        await waitFor(`document.querySelector('[data-testid="applio-import-result"]')?.textContent==='applio/models/root(1).pth'`);
+      }
+      assert.equal(count('/api/applio/runtime'), starts, 'Browsing, publishing and pre-importing never start GPU');
+    });
+
+    await t.test('offline imports cover all five input types and keep computer collision paths without native acknowledgements', async () => {
+      await freshOffline(); const starts = count('/api/applio/runtime');
+      for (const [target, source, destination] of [
+        ['voice-model', 'root.pth', 'applio/models/root(1).pth'], ['index', 'voice.index', 'applio/models/voice(1).index'],
+        ['inference-audio', 'song.wav', 'applio/audios/song(1).wav'],
+        ['dataset', 'applio/datasets', 'applio/datasets'], ['batch-input', 'applio/audios', 'applio/audios'],
+      ]) {
+        await pickTarget(target); await openOfflineDrive();
+        if (target === 'dataset' || target === 'batch-input') {
+          await click(item('applio')); await waitFor(`${item(source)}!==null`);
+          await click(item(source)); await waitFor(`${item(source + '/existing.wav')}!==null`);
+          await click(`${dialog}.querySelector('button:has(svg.lucide-check)')`);
+        } else await click(item(source));
+        await closed(); await waitFor(`document.querySelector('[data-testid="applio-import-result"]')?.textContent===${JSON.stringify(destination)}`);
+        assert.equal(await evaluate(`document.querySelector('iframe')===null`), true);
+      }
+      await pickTarget('inference-audio');
+      const deletes = count('/api/drive/item');
+      await click(`document.querySelector('[data-testid="applio-import-computer"]')`); await waitFor(`${dialog}!==null`);
+      await uploadFiles([single]); await closed();
+      await waitFor(`document.querySelector('[data-testid="applio-import-result"]')?.textContent==='applio/audios/computer(1)(1).wav'`);
+      assert.equal(count('/api/drive/item'), deletes + 1);
+      assert.equal(count('/api/applio/runtime'), starts);
+    });
+
+    await t.test('pending separation waits for one explicit start, with retry and no restart after release or revisit', async () => {
+      await freshOffline(); const starts = count('/api/applio/runtime');
+      await evaluate(`window.__pending({ownerEmail:${JSON.stringify(firstOwner)},path:'applio/audios/queued(1).wav',requestId:'manual-separation'})`);
+      await waitFor(`document.querySelector('[data-testid="applio-pending-audio"]')?.textContent.includes('queued(1).wav')`);
+      await pause(5200); assert.equal(count('/api/applio/runtime'), starts, 'A queued handoff does not start a workspace on its own');
+      nextStartFailure = true;
+      await click(`document.querySelector('[data-testid="applio-start-workspace"]')`);
+      await waitFor(`document.querySelector('[role="alert"]')?.textContent.includes('Fixture startup failed')`);
+      assert.equal(count('/api/applio/runtime'), starts + 1);
+      holdStarts = true;
+      await evaluate(`(()=>{const button=document.querySelector('[data-testid="applio-start-workspace"]');button.click();button.click();})()`);
+      await waitHeld(heldStarts); assert.equal(count('/api/applio/runtime'), starts + 2, 'Duplicate clicks remain one request');
+      assert.equal(await evaluate(`document.querySelector('iframe')===null`), true);
+      holdStarts = false; runtimeMode = 'ready'; runtimeId = 'manual-handoff-runtime'; reply(heldStarts.shift().response, { ok: true });
+      await waitFor(`document.querySelector('iframe')?.contentWindow.__uvr?.some(message=>message.path==='applio/audios/queued(1).wav')`);
+      await waitFor(`window.__handled.includes('manual-separation')`);
+      assert.equal(await evaluate(`document.querySelector('[data-testid="applio-pending-audio"]')===null`), true);
+      await click(`[...document.querySelectorAll('button')].find(button=>button.textContent.trim()==='释放')`);
+      await waitFor(`document.querySelector('iframe')===null&&document.querySelector('[data-testid="applio-offline-import"]')!==null`);
+      const afterRelease = count('/api/applio/runtime'); await pause(5200);
+      assert.equal(count('/api/applio/runtime'), afterRelease);
+      await freshOffline(); await pause(120);
+      assert.equal(count('/api/applio/runtime'), afterRelease, 'A new visit also requires an explicit start');
+    });
+
+    await t.test('an offline import finishing after an account switch cannot populate the next library', async () => {
+      await freshOffline(); await evaluate('window.__ignoreAbort=true'); await openOfflineDrive(); holdImports = true;
+      await click(item('root.pth')); await waitHeld(heldImports);
+      const notices = await evaluate('window.__notices.length'); owner = 'offline-next@example.invalid';
+      await evaluate(`window.__owner(${JSON.stringify(owner)})`); await closed();
+      holdImports = false; reply(heldImports.shift().response, { ok: true, rel_path: 'applio/models/old-private.pth', is_dir: false }); await pause(100);
+      assert.equal(await evaluate(`document.querySelector('[data-testid="applio-import-result"]')===null`), true);
+      assert.equal(await evaluate('window.__notices.length'), notices);
+    });
+
+    await t.test('the offline library and import controls fit English and Chinese desktop and mobile screens', async () => {
+      await freshOffline(); const starts = count('/api/applio/runtime');
+      for (const locale of ['zh-CN', 'en']) for (const width of [1360, 314]) {
+        await page.send('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
+        await evaluate(`window.__locale(${JSON.stringify(locale)})`); await evaluate('document.fonts.ready');
+        await evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
+        const geometry = await evaluate(`(()=>{const button=document.querySelector('[data-testid="applio-start-workspace"]'),r=button.getBoundingClientRect();return {viewport:innerWidth,scroll:document.documentElement.scrollWidth,left:r.left,right:r.right}})()`);
+        assert.equal(geometry.viewport, width); assert.equal(geometry.scroll, width); assert.ok(geometry.left >= 0 && geometry.right <= width);
+        assert.equal(await evaluate(`document.querySelector('[data-testid="applio-start-workspace"]').textContent`), locale === 'en' ? 'Start voice workspace' : '启动语音工坊');
+        const screenshot = await page.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
+        await writeFile(path.join(reports, `offline-${locale}-${width}.png`), Buffer.from(screenshot.data, 'base64'));
+      }
+      assert.equal(count('/api/applio/runtime'), starts);
+    });
     assert.deepEqual(errors, []); assert.deepEqual(external, []);
-    await writeFile(path.join(reports, 'summary.json'), JSON.stringify({ ok: true, assertions: ['frame-source', 'matching-native-ack', 'private-drive-navigation', 'file-types', 'retry', 'cancel', 'late-list', 'collision-names', 'real-file-input', 'mixed-folder-reject', 'nested-folder', 'account-race', 'runtime-race', 'i18n-responsive'], screenshots: 8, uploads: count('/__picker-upload'), imports: count('/api/applio/import') }, null, 2));
+    await writeFile(path.join(reports, 'summary.json'), JSON.stringify({ ok: true, assertions: ['frame-source', 'matching-native-ack', 'private-drive-navigation', 'file-types', 'retry', 'cancel', 'late-list', 'collision-names', 'real-file-input', 'mixed-folder-reject', 'nested-folder', 'account-race', 'runtime-race', 'i18n-responsive', 'manual-start', 'offline-library', 'five-offline-inputs', 'pending-audio-waits', 'offline-account-race'], screenshots: 12, uploads: count('/__picker-upload'), imports: count('/api/applio/import') }, null, 2));
   } finally {
     for (const response of responses) response.destroy();
     page?.close();

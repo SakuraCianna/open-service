@@ -387,6 +387,12 @@ test('isolated browser regression: directory, upload/logout, locale, preview and
     assert.equal(await evaluate(`document.querySelector('tbody').innerText.includes('private-a.txt')`), false);
     assert.equal(await evaluate(`document.querySelector('tbody').innerText.includes('public.txt')`), true);
 
+    await evaluate(`document.querySelector('[data-testid="task-dock-toggle"]').click()`);
+    await waitFor(`document.querySelector('[data-task-upload]')?.innerText.includes('renamed(1).txt')`);
+    assert.equal(await evaluate(`document.querySelector('[data-task-upload]').innerText.includes('private-a-upload.txt')`), false, 'Completed uploads use the filename returned by Drive');
+    await evaluate(`document.querySelector('[data-task-upload] button:has(svg.lucide-folder-open)').click()`);
+    await waitFor(`document.querySelector('tbody').innerText.includes('private-a.txt')`);
+
     await click('个人文件');
     await waitFor(`document.body.innerText.includes('huge.log')`);
     await click('huge.log');
@@ -435,14 +441,18 @@ test('isolated browser regression: directory, upload/logout, locale, preview and
     await waitFor(`document.body.innerText.includes('friend@example.test 正在使用')`);
     assert.deepEqual(runtimeActions, [], 'Do not start or steal another user workspace');
     assert.equal(await evaluate(`document.querySelector('iframe') === null`), true);
+    assert.equal(await evaluate(`document.querySelector('#applio-model-sharing') !== null`), true, 'Model browsing stays available while another user owns the workspace');
     assert.equal(await evaluate(`document.body.innerText.includes('轻量人声处理') || document.body.innerText.includes('sample_test_48k.wav')`), false);
     otherRuntimeOwner = null;
-    await waitForMock(() => runtimeActions.length === 1, 'automatic startup after the other user releases');
+    await waitFor(`document.querySelector('[data-testid="applio-start-workspace"]') !== null`);
+    assert.deepEqual(runtimeActions, [], 'Becoming idle must not automatically start a workspace');
+    await evaluate(`(() => {const button=document.querySelector('[data-testid="applio-start-workspace"]');button.click();button.click();})()`);
+    await waitForMock(() => runtimeActions.length === 1, 'single explicit workspace start');
     await waitFor(`document.body.innerText.includes('正在启动 Applio')`);
     holdRuntimeStart.resolve(); holdRuntimeStart = null;
     await waitFor(`document.body.innerText.includes('模拟 Applio 启动失败')`);
     await delay(5200);
-    assert.deepEqual(runtimeActions, ['start_docker'], 'Polling and StrictMode must not repeat failed automatic starts');
+    assert.deepEqual(runtimeActions, ['start_docker'], 'Polling and StrictMode must not repeat a failed explicit start');
     await click('重试');
     await waitFor(`document.querySelector('iframe[title="Applio Gradio WebUI"]') !== null`);
     assert.deepEqual(runtimeActions, ['start_docker', 'start_docker']);
@@ -520,7 +530,7 @@ test('isolated browser regression: directory, upload/logout, locale, preview and
     await waitFor(`document.querySelector('iframe') === null`);
     await waitFor(`[...document.querySelectorAll('button')].find(node => node.textContent.trim() === '释放')?.disabled === true`);
     holdRuntimeStop.resolve(); holdRuntimeStop = null;
-    await waitFor(`document.body.innerText.includes('Applio 尚未启动')`);
+    await waitFor(`document.querySelector('iframe') === null && document.querySelector('[data-testid="applio-start-workspace"]') !== null`);
     holdModelDownload.resolve(); holdModelDownload = null;
     await waitFor(`document.body.innerText.includes('模型下载已中断（隔离测试）')`);
     await delay(5200);
@@ -528,6 +538,10 @@ test('isolated browser regression: directory, upload/logout, locale, preview and
     await evaluate('window.history.back()');
     await waitFor(`document.querySelector('[data-service-id="applio"]') !== null`);
     await evaluate('window.history.forward()');
+    await waitFor(`document.querySelector('[data-testid="applio-start-workspace"]') !== null`);
+    assert.equal(await evaluate(`document.querySelector('iframe') === null`), true, 'Returning to the page must not claim an idle workspace');
+    assert.deepEqual(runtimeActions, ['start_docker', 'start_docker', 'stop_docker']);
+    await click('启动语音工坊');
     await waitFor(`document.querySelector('iframe[title="Applio Gradio WebUI"]') !== null`);
     assert.deepEqual(runtimeActions, ['start_docker', 'start_docker', 'stop_docker', 'start_docker']);
     await evaluate('window.history.back()');

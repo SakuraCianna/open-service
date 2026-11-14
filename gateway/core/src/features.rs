@@ -788,6 +788,23 @@ mod download_i18n_tests {
         }
     }
 
+    #[tokio::test]
+    async fn maintenance_counts_active_downloads_without_returning_private_task_details() {
+        let state = crate::tests::test_state().await;
+        for (status, phase) in [("queued", "queued"), ("running", "resolving"),
+            ("running", "downloading"), ("running", "processing"), ("running", "saving"),
+            ("cancelling", "cancelling"), ("unknown", "unknown"),
+            ("completed", "completed"), ("error", "error"), ("cancelled", "cancelled")] {
+            let mut task = pending_task("private@example.test");
+            task.status = status.into();
+            task.phase = phase.into();
+            state.extract_tasks.insert(task.id.clone(), task);
+        }
+        let value = crate::runtime_busy::get(State(state)).await.0;
+        assert_eq!(serde_json::to_value(value).unwrap(),
+            serde_json::json!({"active_downloads":7,"applio_start_pending":false}));
+    }
+
     async fn friend_headers(state: &AppState) -> HeaderMap {
         let email = format!("download-{}@example.test",crate::generate_session_token());
         let id = sqlx::query("INSERT INTO users(email,storage_dir,password_hash,role,quota_gb,is_active,created_at) VALUES(?,?,'unused','user',1,1,?)")

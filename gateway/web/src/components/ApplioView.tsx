@@ -1,9 +1,10 @@
 import { tr, msg, apiMessage, displayMessage, useLocale } from "../i18n";
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Copy, ExternalLink, Globe, LoaderCircle, Lock, Share2, Upload, X } from 'lucide-react';
+import { Copy, ExternalLink, Globe, LoaderCircle, Lock, Share2, X } from 'lucide-react';
 import { formatBytes } from '../utils/sha256';
 import { copyText } from '../utils/clipboard';
 import { ApplioFilePicker, type ApplioUploadResult } from './ApplioFilePicker';
+import { ApplioImportPanel } from './ApplioImportPanel';
 import { importedPathMatches, readPickRequest, type ApplioPickRequest } from '../utils/applioPicker';
 
 interface ModelEntry {
@@ -42,7 +43,11 @@ interface Props {
 type RuntimeAction = 'start_docker' | 'stop_docker';
 const gradioUrl = '/applio/gradio/';
 
-export const ApplioView: React.FC<Props> = ({ userEmail, notify, onQuickUpload, pendingAudio, onAudioHandled }) => {
+export function ApplioView(props: Props) {
+  return <ApplioWorkspaceView key={props.userEmail} {...props} />;
+}
+
+const ApplioWorkspaceView: React.FC<Props> = ({ userEmail, notify, onQuickUpload, pendingAudio, onAudioHandled }) => {
   useLocale();
   const [workspace, setWorkspace] = useState<Workspace | null>(null);
   const [loading, setLoading] = useState(true);
@@ -50,11 +55,10 @@ export const ApplioView: React.FC<Props> = ({ userEmail, notify, onQuickUpload, 
   const [runtimeError, setRuntimeError] = useState<string | null>(null);
   const [runtimeAction, setRuntimeAction] = useState<RuntimeAction | null>(null);
   const [frameRuntime, setFrameRuntime] = useState<{ ownerEmail: string; runtimeId: string } | null>(null);
-  const [sharingOpen, setSharingOpen] = useState(false);
+  const [sharingExpanded, setSharingExpanded] = useState(false);
   const [modelUrl, setModelUrl] = useState('');
   const [modelOperation, setModelOperation] = useState<string | null>(null);
   const [modelError, setModelError] = useState<string | null>(null);
-  const [uploading, setUploading] = useState(false);
   const [picker, setPicker] = useState<(ApplioPickRequest & { owner: string; runtime: string }) | null>(null);
   const pickerRef = useRef(picker);
   pickerRef.current = picker;
@@ -63,9 +67,7 @@ export const ApplioView: React.FC<Props> = ({ userEmail, notify, onQuickUpload, 
   const requests = useRef(new Set<AbortController>());
   const workspaceRequest = useRef<AbortController | null>(null);
   const actionInFlight = useRef(false);
-  const autoStartAttempted = useRef(false);
   const frameSuppressed = useRef(false);
-  const modelUpload = useRef<HTMLInputElement>(null);
   const nativeFrame = useRef<HTMLIFrameElement>(null);
   const handoffCallbacks = useRef({ notify, onAudioHandled });
   handoffCallbacks.current = { notify, onAudioHandled };
@@ -129,8 +131,6 @@ export const ApplioView: React.FC<Props> = ({ userEmail, notify, onQuickUpload, 
   const controlRuntime = useCallback(async (action: RuntimeAction) => {
     if (actionInFlight.current) return;
     actionInFlight.current = true;
-    // A deliberate release must not be undone by the next workspace poll.
-    autoStartAttempted.current = true;
     setRuntimeAction(action);
     setRuntimeError(null);
     frameSuppressed.current = action === 'stop_docker';
@@ -151,11 +151,6 @@ export const ApplioView: React.FC<Props> = ({ userEmail, notify, onQuickUpload, 
     }
   }, [loadWorkspace, requestJson]);
 
-  useEffect(() => {
-    if (!workspace || workspaceError || workspace.runtime_state === 'unknown' || workspace.occupied_by_email || autoStartAttempted.current) return;
-    void controlRuntime('start_docker');
-  }, [workspace, workspaceError, controlRuntime]);
-
   const modelAction = async (action: 'download' | 'publish' | 'unpublish', model?: ModelEntry) => {
     setModelError(null);
     setModelOperation(action === 'download' ? 'download' : `${model?.scope}:${model?.rel_path}`);
@@ -174,25 +169,13 @@ export const ApplioView: React.FC<Props> = ({ userEmail, notify, onQuickUpload, 
     }
   };
 
-  const uploadPrivateModel = async (file: File | undefined) => {
-    if (!file) return;
-    setUploading(true); setModelError(null);
-    try {
-      await onQuickUpload(file, 'applio/models');
-      if (mounted.current) await loadWorkspace(true);
-    } catch (error: any) {
-      if (mounted.current && error.name !== 'AbortError') setModelError(error.message || msg("applio.text_219481a6dd"));
-    } finally {
-      if (mounted.current) setUploading(false);
-    }
-  };
-
   const startupError = !workspace?.gradio_running && (workspace?.runtime_state === 'failed' || workspace?.runtime_state === 'unknown')
     ? apiMessage(workspace, 'container_note') || apiMessage(workspace, 'container_status') : null;
   const error = runtimeError || workspaceError || startupError;
-  const busy = Boolean(runtimeAction || modelOperation || uploading);
+  const busy = Boolean(runtimeAction || modelOperation);
   const running = ownsRuntime && workspace?.gradio_running;
   const showFrame = ownsRuntime && frameRuntime?.ownerEmail === userEmail;
+  const sharingOpen = !showFrame || sharingExpanded;
   const pickerContext = useRef({ owner: userEmail, runtime: frameRuntime?.runtimeId, show: showFrame });
   pickerContext.current = { owner: userEmail, runtime: frameRuntime?.runtimeId, show: showFrame };
   const retryStatus = Boolean(workspaceError || workspace?.runtime_state === 'unknown');
@@ -284,7 +267,7 @@ export const ApplioView: React.FC<Props> = ({ userEmail, notify, onQuickUpload, 
     { scope: 'public', title: tr('applio.publicLibrary'), empty: tr('applio.publicLibraryEmpty'), icon: Globe },
   ];
 
-  return <section className="flex h-[calc(100dvh-96px)] min-h-[560px] flex-col gap-3 md:h-[calc(100dvh-112px)]" aria-label={tr("applio.text_19a80c81ff")}>
+  return <section className={showFrame ? 'flex h-[calc(100dvh-96px)] min-h-[560px] flex-col gap-3 md:h-[calc(100dvh-112px)]' : 'space-y-4'} aria-label={tr("applio.text_19a80c81ff")}>
     <div className="flex flex-wrap items-center justify-between gap-3">
       <div className="flex min-w-0 items-center gap-2.5">
         <h2 className="text-base font-medium text-[#1F1F1F]">Applio</h2>
@@ -294,26 +277,35 @@ export const ApplioView: React.FC<Props> = ({ userEmail, notify, onQuickUpload, 
         </span>
       </div>
       <div className="flex flex-wrap items-center gap-2 text-xs">
-        <button type="button" aria-expanded={sharingOpen} aria-controls="applio-model-sharing" onClick={() => setSharingOpen((open) => !open)} className="inline-flex items-center gap-1.5 rounded-full bg-white px-3.5 py-2 text-[#444746] hover:bg-[#E8F0FE]"><Share2 className="h-3.5 w-3.5" />{tr("applio.text_c5a654372c")}</button>
+        {showFrame && <button type="button" aria-expanded={sharingOpen} aria-controls="applio-model-sharing" onClick={() => setSharingExpanded((open) => !open)} className="inline-flex items-center gap-1.5 rounded-full bg-white px-3.5 py-2 text-[#444746] hover:bg-[#E8F0FE]"><Share2 className="h-3.5 w-3.5" />{tr("applio.text_c5a654372c")}</button>}
+        {canStart && <button type="button" data-testid="applio-start-workspace" disabled={busy} onClick={() => { if (retryStatus) void loadWorkspace(true); else void controlRuntime('start_docker'); }}
+          className="rounded-full bg-[#0B57D0] px-4 py-2.5 text-xs font-medium text-white disabled:opacity-40">{error ? tr('applio.text_b8784c8dd5') : pendingAudio?.ownerEmail === userEmail ? tr('applio.startForAudio') : tr('applio.startWorkspace')}</button>}
         {ownsRuntime && <button type="button" disabled={Boolean(runtimeAction)} onClick={() => { void controlRuntime('stop_docker'); }} className="rounded-full bg-white px-3.5 py-2 text-[#B3261E] disabled:opacity-40">{tr("applio.text_cc3d94550a")}</button>}
         {showFrame && <a href="/applio" target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 rounded-full bg-[#D3E3FD] px-3.5 py-2 text-[#041E49]"><ExternalLink className="h-3.5 w-3.5" />{tr("applio.text_1a1281a5e5")}</a>}
       </div>
     </div>
 
-    {sharingOpen && <section id="applio-model-sharing" className="max-h-[65dvh] shrink-0 space-y-4 overflow-y-auto rounded-2xl border border-[#E1E3E1] bg-white p-4 sm:p-5" aria-label={tr("applio.text_c5a654372c")}>
+    {!showFrame && (loading || error || occupiedByOther || ownsRuntime || runtimeAction) && <div role={error ? 'alert' : 'status'} className="flex items-start gap-3 rounded-2xl border border-[#E1E3E1] bg-white p-4">
+      {!error && !occupiedByOther && <LoaderCircle className="mt-0.5 h-4 w-4 shrink-0 animate-spin text-[#0B57D0]" />}
+      <div className="min-w-0 text-xs text-[#5F6368]">
+        <p className="font-medium text-[#1F1F1F]">{loading ? tr('applio.text_bba765959d') : occupiedByOther ? tr('applio.text_44f8820374') : error ? tr('applio.text_e6cce570e8') : tr('applio.text_9eaefd2f1a')}</p>
+        <p className="mt-1 break-words">{occupiedByOther ? tr('applio.text_cc2115c876', { p0: workspace?.occupied_by_email }) : displayMessage(error || apiMessage(workspace, 'container_note'))}</p>
+      </div>
+    </div>}
+    {!showFrame && pendingAudio?.ownerEmail === userEmail && <p data-testid="applio-pending-audio" className="break-all rounded-xl bg-[#E8F0FE] px-4 py-3 text-xs text-[#0B57D0]">{tr('applio.pendingAudio', { name: pendingAudio.path.split('/').pop() })}</p>}
+
+    {sharingOpen && <section id="applio-model-sharing" className={`${showFrame ? 'max-h-[65dvh] shrink-0 overflow-y-auto' : ''} space-y-4 rounded-2xl border border-[#E1E3E1] bg-white p-4 sm:p-5`} aria-label={tr("applio.text_c5a654372c")}>
       <div className="flex items-start justify-between gap-3">
         <h3 className="text-sm font-medium text-[#1F1F1F]">{tr("applio.text_c5a654372c")}</h3>
-        <button type="button" aria-label={tr("applio.text_33d0d8d3f3")} onClick={() => setSharingOpen(false)} className="rounded-full p-1 text-[#747775]"><X className="h-4 w-4" /></button>
+        {showFrame && <button type="button" aria-label={tr("applio.text_33d0d8d3f3")} onClick={() => setSharingExpanded(false)} className="rounded-full p-1 text-[#747775]"><X className="h-4 w-4" /></button>}
       </div>
-      <form onSubmit={(event) => { event.preventDefault(); void modelAction('download'); }} className="flex flex-wrap gap-2">
+      <ApplioImportPanel key={userEmail} userEmail={userEmail} onUpload={onQuickUpload} onImported={() => loadWorkspace(true)} notify={notify} />
+      <form onSubmit={(event) => { event.preventDefault(); if (running) void modelAction('download'); }} className="flex flex-wrap gap-2">
         <label htmlFor="applio-model-url" className="w-full text-xs text-[#444746]">{tr("applio.text_231d381a77")}</label>
         <input id="applio-model-url" type="url" required value={modelUrl} onChange={(event) => setModelUrl(event.target.value)} placeholder={tr("applio.text_5f67b241b4")} className="min-w-0 flex-1 basis-52 rounded-xl border border-[#E1E3E1] bg-[#F8FAFD] px-3 py-2.5 text-xs" />
-        <button type="submit" disabled={!modelUrl.trim() || !running || busy} className="rounded-full bg-[#0B57D0] px-4 py-2.5 text-xs text-white disabled:opacity-40">{modelOperation === 'download' ? tr("applio.text_369ca5e19c") : tr("applio.text_bac3414011")}</button>
+        <button type="submit" disabled={!modelUrl.trim() || !running || busy} title={!running ? tr('applio.downloadNeedsWorkspace') : undefined} className="rounded-full bg-[#0B57D0] px-4 py-2.5 text-xs text-white disabled:opacity-40">{modelOperation === 'download' ? tr("applio.text_369ca5e19c") : tr("applio.text_bac3414011")}</button>
+        {!running && <span className="w-full text-xs text-[#747775]">{tr('applio.downloadNeedsWorkspace')}</span>}
       </form>
-      <div className="flex flex-wrap items-center gap-3">
-        <input ref={modelUpload} type="file" accept=".pth,.index" className="hidden" onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ''; void uploadPrivateModel(file); }} />
-        <button type="button" disabled={busy} onClick={() => modelUpload.current?.click()} className="inline-flex items-center gap-1.5 text-xs text-[#0B57D0] disabled:opacity-40"><Upload className="h-3.5 w-3.5" />{uploading ? tr("applio.text_6148b38691") : tr("applio.text_2af889e140")}</button>
-      </div>
       {modelError && <p role="alert" className="rounded-xl bg-[#FCE8E6] p-3 text-xs text-[#B3261E] break-words">{displayMessage(modelError)}</p>}
       <div className="grid gap-5 md:grid-cols-2">
         {modelGroups.map((group) => <section key={group.scope} data-model-group={group.scope} className="min-w-0 space-y-3" aria-label={group.title}>
@@ -355,12 +347,7 @@ export const ApplioView: React.FC<Props> = ({ userEmail, notify, onQuickUpload, 
       {!running && !error && <p role="status" className="rounded-xl bg-[#E8F0FE] p-3 text-xs text-[#0B57D0]">{displayMessage(apiMessage(workspace, 'container_note')) || tr("applio.text_22cd2e8c5c")}</p>}
       {pendingAudio?.ownerEmail === userEmail && <p role="status" className="flex items-center gap-2 text-xs text-[#0B57D0]"><LoaderCircle aria-hidden="true" className="h-3.5 w-3.5 animate-spin" />{tr('applio.uvrSelectingAudio')}</p>}
       <iframe ref={nativeFrame} key={frameRuntime?.runtimeId} src={gradioUrl} title="Applio Gradio WebUI" className="min-h-[420px] w-full flex-1 rounded-2xl border border-[#E1E3E1] bg-white" />
-    </> : <div role={error ? 'alert' : 'status'} className="flex min-h-[420px] flex-1 flex-col items-center justify-center gap-3 rounded-2xl border border-[#E1E3E1] bg-white p-6 text-center">
-      {!error && !occupiedByOther && (loading || runtimeAction || ownsRuntime) && <LoaderCircle className="h-6 w-6 animate-spin text-[#0B57D0]" />}
-      <h3 className="text-base font-medium text-[#1F1F1F]">{loading ? tr("applio.text_bba765959d") : occupiedByOther ? tr("applio.text_44f8820374") : error ? tr("applio.text_e6cce570e8") : runtimeAction === 'stop_docker' ? tr("applio.text_8695d5a5aa") : ownsRuntime || runtimeAction === 'start_docker' ? tr("applio.text_9eaefd2f1a") : tr("applio.text_b7f2fdfd92")}</h3>
-      <p className="max-w-lg break-words text-xs leading-6 text-[#5F6368]">{occupiedByOther ? tr("applio.text_cc2115c876", { p0: workspace?.occupied_by_email }) : displayMessage(error || apiMessage(workspace, 'container_note')) || tr("applio.text_ff18d397f8")}</p>
-      {canStart && <button type="button" disabled={busy} onClick={() => { if (retryStatus) void loadWorkspace(true); else void controlRuntime('start_docker'); }} className="mt-1 rounded-full bg-[#0B57D0] px-5 py-2.5 text-xs text-white disabled:opacity-40">{error ? tr("applio.text_b8784c8dd5") : tr("applio.text_0285c3077a")}</button>}
-    </div>}
+    </> : null}
     {picker && pickerIsCurrent(picker) && <ApplioFilePicker key={`${picker.owner}:${picker.runtime}:${picker.requestId}`} request={picker}
       accountKey={`${picker.owner}:${picker.runtime}`} isCurrent={() => pickerIsCurrent(picker)} onUpload={onQuickUpload}
       onSelected={deliverPickedFile} onClose={closePicker} />}

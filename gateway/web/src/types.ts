@@ -139,4 +139,36 @@ export interface UploadTaskProgress {
   speedBytesPerSec: number;
   sha256?: string;
   errorMsg?: string;
+  savedFilename?: string;
+  savedRelPath?: string;
+}
+
+export interface DownloadTask {
+  id: string;
+  user_email: string;
+  url: string;
+  format_mode: string;
+  target_folder: string;
+  status: 'queued' | 'running' | 'cancelling' | 'cancelled' | 'completed' | 'error';
+  phase?: 'queued' | 'resolving' | 'downloading' | 'processing' | 'saving' | 'completed' | 'cancelling' | 'cancelled' | 'error';
+  progress_percent?: number | null;
+  downloaded_bytes?: number;
+  total_bytes?: number | null;
+  speed_bytes_per_sec?: number | null;
+  eta_seconds?: number | null;
+  cancellable?: boolean;
+  progress_msg: string;
+  progress_code?: string;
+  progress_params?: Record<string, unknown>;
+  output_file: string | null;
+  created_at: number;
+}
+
+export interface DownloadTasksController {
+  tasks: DownloadTask[];
+  pendingCancels: Set<string>;
+  submitting: boolean;
+  refresh: (force?: boolean) => Promise<void>;
+  submit: (input: { url: string; format_mode: string }) => Promise<boolean>;
+  cancel: (task: DownloadTask) => Promise<void>;
 }

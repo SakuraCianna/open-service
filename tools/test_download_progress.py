@@ -120,6 +120,10 @@ def main():
     def task_list(cookie):
         return api("GET", "/api/downloader/tasks", cookie=cookie)
 
+    def busy_count(expected):
+        snapshot = api("GET", "/internal/runtime/busy")
+        assert snapshot == {"active_downloads": expected, "applio_start_pending": False}, snapshot
+
     def get_task(task, cookie):
         return next(item for item in task_list(cookie) if item["id"] == task["id"])
 
@@ -180,6 +184,7 @@ def main():
             alive = [pid for pid in descendants(records, core_process.pid) if media_process(records[pid])]
             staging = list((output / "storage/jobs_tmp").iterdir()) if (output / "storage/jobs_tmp").exists() else []
             if not alive and not staging:
+                busy_count(0)
                 return
             time.sleep(0.05)
         raise AssertionError("Media processes or task staging directories remain after terminal states")
@@ -227,6 +232,7 @@ def main():
                 time.sleep(0.1)
         else:
             raise AssertionError("The isolated Core did not become healthy")
+        busy_count(0)
         admin, _ = login(environment["ADMIN_EMAIL"], environment["ADMIN_INITIAL_PASSWORD"])
         users = {}
         for label in ("owner", "other"):
@@ -357,7 +363,9 @@ def main():
         assert len(existing_jobs) == 2
         queued = create(owner, "/fast.mp3")
         assert queued["status"] == "queued" and queued["phase"] == "queued"
+        busy_count(3)
         cancel(queued, owner)
+        busy_count(2)
         assert {path.name for path in (output / "storage/jobs_tmp").iterdir()} == existing_jobs
         assert get_task(first, owner)["status"] == get_task(second, other)["status"] == "running"
         first_groups, second_groups = groups_for("/hold-a.mp3"), groups_for("/hold-b.mp3")

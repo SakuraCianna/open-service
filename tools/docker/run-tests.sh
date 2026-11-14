@@ -11,7 +11,7 @@ case "${1:-}" in
     cd gateway/web
     npm run build 2>&1 | tee /workspace/target/web-build.log
     if [ "$#" -eq 0 ]; then
-      set -- tests/frontend-utils.test.mjs tests/room-entry.test.mjs tests/i18n-resources.test.mjs tests/browser-smoke.test.mjs tests/toolbox-browser.test.mjs tests/toolbox-loading.test.mjs tests/i18n-entry-browser.test.mjs tests/drive-experience-browser.test.mjs tests/initial-password-browser.test.mjs tests/interface-flow-browser.test.mjs tests/downloader-progress-browser.test.mjs tests/applio-picker-browser.test.mjs tests/select-browser.test.mjs
+      set -- tests/frontend-utils.test.mjs tests/room-entry.test.mjs tests/i18n-resources.test.mjs tests/browser-smoke.test.mjs tests/toolbox-browser.test.mjs tests/toolbox-loading.test.mjs tests/i18n-entry-browser.test.mjs tests/drive-experience-browser.test.mjs tests/initial-password-browser.test.mjs tests/interface-flow-browser.test.mjs tests/downloader-progress-browser.test.mjs tests/applio-picker-browser.test.mjs tests/select-browser.test.mjs tests/task-dock-browser.test.mjs
     fi
     node --test --test-concurrency=1 "$@" 2>&1 | tee /workspace/target/web-tests.log
     ;;
@@ -24,6 +24,7 @@ case "${1:-}" in
     python3 -B shared/i18n/test_catalog.py 2>&1 | tee /workspace/target/i18n-catalog-tests.log
     python3 --version
     python3 -B -m unittest discover -s services/applio -p test_bootstrap.py -v 2>&1 | tee /workspace/target/bootstrap-tests.log
+    python3 -B tools/test_backup_databases.py 2>&1 | tee /workspace/target/backup-tests.log
     ;;
   drive-integration)
     cargo build --workspace --locked 2>&1 | tee /workspace/target/drive-integration-build.log

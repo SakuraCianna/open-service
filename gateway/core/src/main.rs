@@ -10,6 +10,7 @@ mod initial_password;
 mod mail;
 mod model_library;
 mod monitor;
+mod runtime_busy;
 mod storage;
 mod toolbox_conversion;
 mod toolbox_proxy;
@@ -2123,6 +2124,7 @@ async fn main() {
     let spa_service = web_assets::service(&web_dist);
 
     let app = Router::new()
+        .route("/internal/runtime/busy", get(runtime_busy::get))
         .route(
             "/api/health",
             get(|| async {
