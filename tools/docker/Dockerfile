@@ -40,7 +40,7 @@ COPY gateway/web/src ./gateway/web/src
 COPY gateway/web/public ./gateway/web/public
 COPY gateway/web/tests ./gateway/web/tests
 COPY gateway/web/index.html gateway/web/tsconfig.json gateway/web/vite.config.ts ./gateway/web/
-COPY tools/test_drive_experience.py tools/test_toolbox_integration.py tools/test_uvr_portal.mjs ./tools/
+COPY tools/test_drive_experience.py tools/test_toolbox_integration.py tools/test_watch_resilience.py tools/test_uvr_portal.mjs tools/test_managed_controls.mjs ./tools/
 COPY services/applio/bootstrap.py services/applio/test_bootstrap.py ./services/applio/
 COPY services/applio/upstream ./services/applio/upstream
 COPY tools/docker/run-tests.sh tools/docker/chromium-test.sh ./tools/docker/

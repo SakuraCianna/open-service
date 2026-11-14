@@ -22,6 +22,11 @@ use crate::{err_resp, now_unix, AppState, CHARSET_DIGITS_UPPER};
 
 #[path = "media_proxy.rs"]
 mod media_proxy;
+#[path = "download_modes.rs"]
+mod download_modes;
+#[path = "watch_subtitles.rs"]
+mod watch_subtitles;
+pub use watch_subtitles::{list_watch_subtitles, select_watch_subtitle, stream_watch_subtitle};
 
 // ============================================================================
 // 1. 一起看放映室 (6位房间号 + 分享链接 + WebSocket 同步 + 房间内切集)
@@ -55,6 +60,10 @@ pub struct WatchRoomView {
     pub recent_chats: Vec<ChatMessage>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub invite_url: Option<String>,
+    pub host_only: bool,
+    pub media_revision: u64,
+    pub subtitle_path: Option<String>,
+    pub subtitle_url: Option<String>,
 }
 
 pub struct WatchRoomInternal {
@@ -65,6 +74,7 @@ pub struct WatchRoomInternal {
     pub invite_token: String,
     pub source_owner_email: String,
     pub connections: HashMap<String, usize>,
+    pub subtitle_revision: u64,
 }
 
 fn room_snapshot(room: &WatchRoomInternal) -> WatchRoomView {
@@ -99,6 +109,44 @@ fn require_room_member(room: &WatchRoomInternal, user_id: i64) -> Result<(), Res
         ));
     }
     Ok(())
+}
+
+fn can_control_room(room: &WatchRoomInternal, user: &crate::SessionUser) -> bool {
+    !room.view.host_only || room.view.host_email == user.email
+}
+
+fn require_room_control(room: &WatchRoomInternal, user: &crate::SessionUser) -> Result<(), Response> {
+    require_room_member(room, user.id)?;
+    if !can_control_room(room, user) {
+        return Err(crate::i18n::error_code(StatusCode::FORBIDDEN, "room.host_only", serde_json::json!({})));
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+pub struct WatchSettingsRequest {
+    pub host_only: bool,
+}
+
+pub async fn update_watch_room_settings(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(room_code): AxumPath<String>,
+    Json(request): Json<WatchSettingsRequest>,
+) -> Result<Json<WatchRoomView>, Response> {
+    let user = state.require_service(&headers, "watch_party").await?;
+    let code = room_code.trim().to_ascii_uppercase();
+    let mut room = state.watch_rooms.get_mut(&code)
+        .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "放映室不存在"))?;
+    require_room_member(&room, user.id)?;
+    if room.view.host_email != user.email {
+        return Err(crate::i18n::error_code(StatusCode::FORBIDDEN, "room.host_required", serde_json::json!({})));
+    }
+    room.view.host_only = request.host_only;
+    let _ = room.tx.send(serde_json::json!({
+        "type":"room_event", "action":"settings", "sender":user.email, "room":room_snapshot(&room)
+    }).to_string());
+    Ok(Json(room_view_for(&room, &user)))
 }
 
 fn validate_watch_source(source: &str, scope: &str, path: &str) -> Result<(), Response> {
@@ -186,7 +234,7 @@ pub async fn create_watch_room(
     };
 
     let stream_url = if req.video_source_type == "drive" {
-        format!("/api/watch/rooms/{}/stream", room_code)
+        format!("/api/watch/rooms/{}/stream?revision=1", room_code)
     } else {
         req.video_path_or_url.trim().to_string()
     };
@@ -219,6 +267,10 @@ pub async fn create_watch_room(
             text_params: serde_json::json!({"room":room_code}),
         }],
         invite_url: None,
+        host_only: false,
+        media_revision: 1,
+        subtitle_path: None,
+        subtitle_url: None,
     };
 
     let (tx, _rx) = broadcast::channel(128);
@@ -230,6 +282,7 @@ pub async fn create_watch_room(
         invite_token: crate::generate_session_token(),
         source_owner_email: user.email.clone(),
         connections: HashMap::new(),
+        subtitle_revision: 0,
     };
     let view = room_view_for(&room, &user);
     state.watch_rooms.insert(room_code.clone(), room);
@@ -293,7 +346,7 @@ pub async fn switch_watch_room_video(
         .watch_rooms
         .get_mut(&code)
         .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "房间不存在"))?;
-    require_room_member(&entry, user.id)?;
+    require_room_control(&entry, &user)?;
 
     if let Some(t) = req.title {
         if !t.trim().is_empty() {
@@ -310,8 +363,12 @@ pub async fn switch_watch_room_video(
         req.video_scope
     };
     entry.view.video_path_or_url = req.video_path_or_url.trim().to_string();
+    entry.view.media_revision += 1;
+    entry.view.subtitle_path = None;
+    entry.view.subtitle_url = None;
+    entry.subtitle_revision += 1;
     entry.view.stream_url = if req.video_source_type == "drive" {
-        format!("/api/watch/rooms/{}/stream?t={}", code, now)
+        format!("/api/watch/rooms/{}/stream?revision={}", code, entry.view.media_revision)
     } else {
         req.video_path_or_url.trim().to_string()
     };
@@ -484,6 +541,30 @@ fn default_rate() -> f64 {
     1.0
 }
 
+fn fresh_watch_payload(state: &AppState, code: &str, user_id: i64, payload: &str) -> Option<String> {
+    let mut event: serde_json::Value = serde_json::from_str(payload).ok()?;
+    if event.get("room").is_some() {
+        let room = state.watch_rooms.get(code)?;
+        if !room.authorized_users.contains(&user_id) { return None; }
+        // Queued actions are hints; every outgoing state reflects the room now.
+        event["room"] = serde_json::to_value(room_snapshot(&room)).ok()?;
+    }
+    Some(event.to_string())
+}
+
+fn remove_watch_connection(state: &AppState, code: &str, user_email: &str) {
+    if let Some(mut entry) = state.watch_rooms.get_mut(code) {
+        if let Some(count) = entry.connections.get_mut(user_email) { *count = count.saturating_sub(1); }
+        if entry.connections.get(user_email).copied().unwrap_or(0) == 0 {
+            entry.connections.remove(user_email);
+            entry.view.members.retain(|member| member != user_email);
+        }
+        let _ = entry.tx.send(serde_json::json!({
+            "type":"room_event", "action":"members", "sender":"system", "room":room_snapshot(&entry)
+        }).to_string());
+    }
+}
+
 pub async fn watch_room_ws(
     ws: WebSocketUpgrade,
     State(state): State<Arc<AppState>>,
@@ -527,11 +608,20 @@ pub async fn watch_room_ws(
         let init_payload = serde_json::json!({
             "type": "room_state", "action": "initial", "sender": "system", "room": initial_view
         });
-        if ws_sender.send(WsMessage::Text(init_payload.to_string())).await.is_err() { return; }
+        let Some(init_payload) = fresh_watch_payload(&state, &code, user.id, &init_payload.to_string()) else {
+            remove_watch_connection(&state, &code, &user_email);
+            let _ = ws_sender.send(WsMessage::Close(None)).await;
+            return;
+        };
+        if ws_sender.send(WsMessage::Text(init_payload)).await.is_err() {
+            remove_watch_connection(&state, &code, &user_email);
+            return;
+        }
         let _ = tx.send(serde_json::json!({
             "type": "room_event", "action": "members", "sender": "system", "room": initial_view
         }).to_string());
 
+        let (error_tx, mut error_rx) = tokio::sync::mpsc::channel::<String>(8);
         let send_state = state.clone();
         let send_code = code.clone();
         let send_headers = headers.clone();
@@ -540,6 +630,7 @@ pub async fn watch_room_ws(
             heartbeat.tick().await;
             loop {
                 let payload = tokio::select! {
+                    Some(error) = error_rx.recv() => error,
                     received = rx.recv() => match received {
                         Ok(msg) => msg,
                         Err(broadcast::error::RecvError::Lagged(_)) => {
@@ -562,6 +653,7 @@ pub async fn watch_room_ws(
                         }
                     }
                 };
+                let Some(payload) = fresh_watch_payload(&send_state, &send_code, user.id, &payload) else { break; };
                 let is_closed = payload == "{\"type\":\"room_closed\"}";
                 if ws_sender.send(WsMessage::Text(payload)).await.is_err() || is_closed { break; }
             }
@@ -584,6 +676,14 @@ pub async fn watch_room_ws(
                 let now = now_unix();
                 if let Some(mut entry) = state.watch_rooms.get_mut(&code) {
                     if !entry.authorized_users.contains(&user.id) { break; }
+                    if evt.action != "chat" && !can_control_room(&entry, &user) {
+                        let params = serde_json::json!({});
+                        let _ = error_tx.try_send(serde_json::json!({
+                            "type":"room_error", "code":"room.host_only", "params":params,
+                            "error":crate::i18n::text("room.host_only", &params), "room":room_snapshot(&entry)
+                        }).to_string());
+                        continue;
+                    }
                     if evt.action != "chat" {
                         entry.view.current_time_sec = evt.current_time_sec;
                         entry.view.updated_at = now;
@@ -614,19 +714,7 @@ pub async fn watch_room_ws(
         }
 
         send_task.abort();
-        if let Some(mut entry) = state.watch_rooms.get_mut(&code) {
-            if let Some(count) = entry.connections.get_mut(&user_email) { *count = count.saturating_sub(1); }
-            if entry.connections.get(&user_email).copied().unwrap_or(0) == 0 {
-                entry.connections.remove(&user_email);
-                entry.view.members.retain(|m| m != &user_email);
-            }
-            let payload = serde_json::json!({
-                "type": "room_event", "action": "members",
-                "sender": "system",
-                "room": room_snapshot(&entry)
-            });
-            let _ = entry.tx.send(payload.to_string());
-        }
+        remove_watch_connection(&state, &code, &user_email);
     }).into_response())
 }
 
@@ -639,7 +727,7 @@ pub struct DownloadExtractTask {
     pub id: String,
     pub user_email: String,
     pub url: String,
-    pub format_mode: String, // "wav_applio" | "mp3_320k" | "flac" | "mp4_best"
+    pub format_mode: String, // audio_original | wav_applio | mp3_{128,192,256,320}k | flac | mp4_best
     pub target_folder: String,
     pub status: String, // "running" | "completed" | "error"
     pub progress_msg: String,
@@ -783,6 +871,19 @@ async fn verify_media(path: &Path, require_video: bool) -> Result<(), String> {
     Ok(())
 }
 
+async fn source_audio_codec(path: &Path) -> Result<String, String> {
+    let output = tokio::time::timeout(std::time::Duration::from_secs(30),
+        local_media_command("ffprobe").args(["-v", "error", "-select_streams", "a:0", "-show_entries", "stream=codec_name", "-of", "json"])
+            .arg(path).output()).await
+        .map_err(|_| "媒体校验超时".to_string())?
+        .map_err(|_| "未检测到 ffprobe，无法校验媒体文件".to_string())?;
+    let data: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .map_err(|_| "下载内容不是有效音视频文件".to_string())?;
+    if !output.status.success() { return Err("媒体文件无效或不包含所需音视频轨道".to_string()); }
+    data.pointer("/streams/0/codec_name").and_then(|value| value.as_str()).filter(|codec| !codec.is_empty())
+        .map(str::to_owned).ok_or_else(|| "媒体文件无效或不包含所需音视频轨道".to_string())
+}
+
 fn safe_media_filename(stem: &str, extension: &str) -> String {
     let stem: String = stem
         .chars()
@@ -805,6 +906,7 @@ async fn execute_extract(
     mode: &str,
     target_folder: &str,
 ) -> Result<crate::storage::CommittedFile, String> {
+    if !download_modes::supported(mode) { return Err("不支持的媒体格式".to_string()); }
     let (job_id, job_dir) = match crate::storage::create_job_dir(&state.storage_root).await {
         Ok(job) => job,
         Err(response) => return Err(response_message(response).await),
@@ -821,16 +923,18 @@ async fn execute_extract(
         } else {
             "bestaudio[protocol^=http]/bestaudio[protocol^=m3u8]/best[protocol^=http]/best[protocol^=m3u8]"
         };
-        let args = vec![
+        let mut args = vec![
             "--ignore-config".to_string(), "--encoding".to_string(), "utf-8".to_string(), "--no-playlist".to_string(), "--no-cache-dir".to_string(),
             "--no-plugin-dirs".to_string(), "--js-runtimes".to_string(), "node".to_string(),
             "--no-progress".to_string(), "--no-simulate".to_string(), "--proxy".to_string(), proxy.url.clone(),
             "--socket-timeout".to_string(), "30".to_string(), "--retries".to_string(), "2".to_string(),
             "--fragment-retries".to_string(), "2".to_string(), "--downloader".to_string(), "native".to_string(),
             "--max-filesize".to_string(), budget.to_string(), "--print".to_string(), "after_move:filepath".to_string(),
-            "-f".to_string(), format.to_string(), "--merge-output-format".to_string(), "mp4".to_string(),
-            "-o".to_string(), source_template.to_string_lossy().to_string(), url.to_string(),
+            "-f".to_string(), format.to_string(),
+            "-o".to_string(), source_template.to_string_lossy().to_string(),
         ];
+        if mode == "mp4_best" { args.extend(["--merge-output-format".into(), "mp4".into()]); }
+        args.push(url.to_string());
         let mut source: Option<PathBuf> = None;
         for (program, prefix) in [("yt-dlp", Vec::<&str>::new()), ("python", vec!["-m", "yt_dlp"])] {
             let mut command = crate::storage::scoped_command(program);
@@ -886,7 +990,12 @@ async fn execute_extract(
             path
         };
         verify_media(&source, mode == "mp4_best").await?;
-        let extension = match mode { "wav_applio" => "wav", "mp3_320k" => "mp3", "flac" => "flac", _ => "mp4" };
+        let source_codec = if mode == "audio_original" { Some(source_audio_codec(&source).await?) } else { None };
+        let extension = if let Some(codec) = source_codec.as_deref() {
+            download_modes::original_extension(codec)
+        } else if download_modes::mp3_bitrate(mode).is_some() {
+            "mp3"
+        } else { match mode { "wav_applio" => "wav", "flac" => "flac", _ => "mp4" } };
         let stem = source.file_stem().and_then(|name| name.to_str()).unwrap_or("media");
         let filename = safe_media_filename(stem, extension);
         let staged_name = format!("converted_{filename}");
@@ -897,7 +1006,10 @@ async fn execute_extract(
         command.args(["-v", "error", "-nostdin", "-n", "-i"]).arg(&source);
         match mode {
             "wav_applio" => { command.args(["-vn", "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le"]); }
-            "mp3_320k" => { command.args(["-vn", "-c:a", "libmp3lame", "-b:a", "320k"]); }
+            "audio_original" => { command.args(["-map", "0:a:0", "-vn", "-c:a", "copy"]); }
+            mode if download_modes::mp3_bitrate(mode).is_some() => {
+                command.args(["-vn", "-c:a", "libmp3lame", "-b:a", download_modes::mp3_bitrate(mode).unwrap()]);
+            }
             "flac" => { command.args(["-vn", "-c:a", "flac"]); }
             _ => { command.args(["-map", "0:v:0", "-map", "0:a:0?", "-c:v", "copy", "-c:a", "aac", "-movflags", "+faststart"]); }
         }
@@ -940,10 +1052,7 @@ pub async fn create_extract_task(
     let url = req.url.trim().to_string();
     media_proxy::validate_url(&url)
         .map_err(|error| err_resp(StatusCode::BAD_REQUEST, error.to_string()))?;
-    if !matches!(
-        req.format_mode.as_str(),
-        "wav_applio" | "mp3_320k" | "flac" | "mp4_best"
-    ) {
+    if !download_modes::supported(&req.format_mode) {
         return Err(err_resp(StatusCode::BAD_REQUEST, "不支持的媒体格式"));
     }
     let target_folder = if req.format_mode == "wav_applio" {
@@ -1218,6 +1327,121 @@ mod feature_tests {
             HeaderValue::from_str(&format!("Bearer {token}")).unwrap(),
         );
         headers
+    }
+
+    #[tokio::test]
+    async fn queued_watch_frames_use_current_state_before_send_without_leaking_invites() {
+        let state = crate::tests::test_state().await;
+        let host = crate::tests::authenticated_headers(&state).await;
+        let user = state.authenticate(&host).await.unwrap();
+        let initial = create_watch_room(State(state.clone()),host,Json(CreateRoomRequest {
+            title:"Fresh send".into(),video_source_type:"url".into(),video_scope:"personal".into(),
+            video_path_or_url:"https://example.test/old.mp4".into(),
+        })).await.unwrap().0;
+        let code = initial.room_code.clone();
+        assert!(initial.invite_url.is_some());
+        let mut events = state.watch_rooms.get(&code).unwrap().tx.subscribe();
+        {
+            let mut room = state.watch_rooms.get_mut(&code).unwrap();
+            room.view.media_revision = 7;
+            room.view.stream_url = "https://example.test/current.mp4".into();
+            room.view.video_path_or_url = "https://example.test/current.mp4".into();
+            room.view.host_only = true;
+            room.view.subtitle_path = Some("films/current.vtt".into());
+            room.view.subtitle_url = Some(format!("/api/watch/rooms/{code}/subtitle?revision=7&subtitle_revision=9"));
+            room.view.is_playing = false;
+            room.view.current_time_sec = 42.0;
+            room.view.playback_rate = 1.5;
+        }
+        for kind in ["room_state", "room_event", "room_error"] {
+            let queued = serde_json::json!({
+                "type":kind, "action":"switch_video", "sender":"previous@example.test",
+                "code":"room.host_only", "params":{}, "error":"historical denial", "room":initial
+            }).to_string();
+            let refreshed: serde_json::Value = serde_json::from_str(&fresh_watch_payload(&state,&code,user.id,&queued).unwrap()).unwrap();
+            assert_eq!(refreshed["type"],kind);
+            assert_eq!(refreshed["action"],"switch_video");
+            assert_eq!(refreshed["sender"],"previous@example.test");
+            assert_eq!(refreshed["code"],"room.host_only");
+            assert_eq!(refreshed["error"],"historical denial");
+            assert_eq!(refreshed["room"]["media_revision"],7);
+            assert_eq!(refreshed["room"]["host_only"],true);
+            assert_eq!(refreshed["room"]["stream_url"],"https://example.test/current.mp4");
+            assert_eq!(refreshed["room"]["subtitle_path"],"films/current.vtt");
+            assert!(refreshed["room"]["subtitle_url"].as_str().unwrap().contains("subtitle_revision=9"));
+            assert_eq!(refreshed["room"]["current_time_sec"],42.0);
+            assert_eq!(refreshed["room"]["playback_rate"],1.5);
+            assert_eq!(refreshed["room"]["is_playing"],false);
+            assert!(refreshed["room"].get("invite_url").is_none());
+        }
+        assert!(events.try_recv().is_err(), "Refreshing a private error must not publish it");
+        let queued = serde_json::json!({"type":"room_event","action":"seek","room":initial}).to_string();
+        {
+            let mut room = state.watch_rooms.get_mut(&code).unwrap();
+            room.view.current_time_sec = 80.0;
+            room.view.host_only = false;
+            room.view.subtitle_path = None;
+            room.view.subtitle_url = None;
+        }
+        let next: serde_json::Value = serde_json::from_str(&fresh_watch_payload(&state,&code,user.id,&queued).unwrap()).unwrap();
+        assert_eq!(next["room"]["media_revision"],7);
+        assert_eq!(next["room"]["current_time_sec"],80.0);
+        assert_eq!(next["room"]["host_only"],false);
+        assert!(next["room"]["subtitle_path"].is_null() && next["room"]["subtitle_url"].is_null());
+        state.watch_rooms.get_mut(&code).unwrap().authorized_users.remove(&user.id);
+        assert!(fresh_watch_payload(&state,&code,user.id,&queued).is_none());
+        state.watch_rooms.remove(&code);
+        assert!(fresh_watch_payload(&state,&code,user.id,&queued).is_none());
+        assert_eq!(fresh_watch_payload(&state,&code,user.id,"{\"type\":\"room_closed\"}").as_deref(),Some("{\"type\":\"room_closed\"}"));
+        fs::remove_dir_all(&state.storage_root).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn host_only_settings_gate_members_before_any_video_mutation() {
+        let state = crate::tests::test_state().await;
+        let host = crate::tests::authenticated_headers(&state).await;
+        let friend = guest_headers(&state).await;
+        let viewer = state.authenticate(&friend).await.unwrap();
+        let room = create_watch_room(State(state.clone()), host.clone(), Json(CreateRoomRequest {
+            title:"Host control".into(),video_source_type:"url".into(),video_scope:"personal".into(),
+            video_path_or_url:"https://example.test/first.mp4".into(),
+        })).await.unwrap().0;
+        let code = room.room_code.clone();
+        state.watch_rooms.get_mut(&code).unwrap().authorized_users.insert(viewer.id);
+        assert_eq!(update_watch_room_settings(State(state.clone()),friend.clone(),AxumPath(code.clone()),Json(WatchSettingsRequest {host_only:true})).await.err().unwrap().status(),StatusCode::FORBIDDEN);
+        {
+            let mut internal = state.watch_rooms.get_mut(&code).unwrap();
+            internal.view.is_playing = true;
+            internal.view.current_time_sec = 12.0;
+            internal.view.updated_at = 123456;
+        }
+        let mut events = state.watch_rooms.get(&code).unwrap().tx.subscribe();
+        let updated = update_watch_room_settings(State(state.clone()),host.clone(),AxumPath(code.clone()),Json(WatchSettingsRequest {host_only:true})).await.unwrap().0;
+        assert_eq!(updated.invite_url,room.invite_url);
+        let event: serde_json::Value = serde_json::from_str(&events.recv().await.unwrap()).unwrap();
+        assert_eq!(event["action"],"settings"); assert_eq!(event["room"]["host_only"],true);
+        assert!(event["room"].get("invite_url").is_none());
+        assert_eq!(switch_watch_room_video(State(state.clone()),friend.clone(),AxumPath(code.clone()),Json(SwitchRoomVideoRequest {
+            title:Some("forbidden title".into()),video_source_type:"url".into(),video_scope:"public".into(),video_path_or_url:"https://example.test/other.mp4".into(),
+        })).await.err().unwrap().status(),StatusCode::FORBIDDEN);
+        {
+            let internal = state.watch_rooms.get(&code).unwrap();
+            assert!(!can_control_room(&internal,&viewer));
+            assert_eq!(internal.view.title,"Host control");
+            assert_eq!(internal.view.video_path_or_url,"https://example.test/first.mp4");
+            assert_eq!(internal.view.media_revision,1);
+            assert_eq!(internal.view.current_time_sec,12.0);
+            assert_eq!(internal.view.updated_at,123456);
+            assert!(internal.view.is_playing);
+        }
+        let policy = update_watch_room_settings(State(state.clone()),host,AxumPath(code.clone()),Json(WatchSettingsRequest {host_only:false})).await.unwrap().0;
+        assert!(!policy.host_only);
+        assert!(can_control_room(&state.watch_rooms.get(&code).unwrap(),&viewer));
+        let switched = switch_watch_room_video(State(state.clone()),friend,AxumPath(code),Json(SwitchRoomVideoRequest {
+            title:None,video_source_type:"url".into(),video_scope:"personal".into(),video_path_or_url:"https://example.test/second.mp4".into(),
+        })).await.unwrap().0;
+        assert_eq!(switched.media_revision,2);
+        fs::remove_dir_all(&state.storage_root).await.unwrap();
     }
 
     #[tokio::test]

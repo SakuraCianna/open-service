@@ -2192,6 +2192,9 @@ async fn main() {
             get(features::stream_watch_room_video),
         )
         .route("/api/watch/ws/:code", get(features::watch_room_ws))
+        .route("/api/watch/rooms/:code/settings", axum::routing::patch(features::update_watch_room_settings))
+        .route("/api/watch/rooms/:code/subtitles", get(features::list_watch_subtitles).put(features::select_watch_subtitle))
+        .route("/api/watch/rooms/:code/subtitle", get(features::stream_watch_subtitle))
         // 媒体下载
         .route(
             "/api/downloader/tasks",

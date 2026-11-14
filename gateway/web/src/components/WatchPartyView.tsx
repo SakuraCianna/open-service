@@ -19,6 +19,7 @@ import {
 import { FileItem, SessionUser } from '../types';
 import { copyText } from '../utils/clipboard';
 import { parseRoomEntry } from '../utils/roomEntry';
+import { reconnectDelay } from '../utils/watchConnection';
 
 function RoomMembers({ members, host }: { members: string[]; host: string }) {
   const online = [...new Set(members)].sort((a, b) => Number(b === host) - Number(a === host));
@@ -51,7 +52,13 @@ export interface WatchRoomView {
   members: string[];
   recent_chats: { sender: string; text: string; timestamp: number; text_code?: string | null; text_params?: Record<string, unknown> }[];
   invite_url?: string;
+  host_only: boolean;
+  media_revision: number;
+  subtitle_path: string | null;
+  subtitle_url: string | null;
 }
+
+interface SubtitleItem { name: string; rel_path: string }
 
 interface Props {
   user: SessionUser;
@@ -92,12 +99,24 @@ export const WatchPartyView: React.FC<Props> = ({
   const [joining, setJoining] = useState(false);
   const [creating, setCreating] = useState(false);
   const [switching, setSwitching] = useState(false);
-  const [connection, setConnection] = useState<'connecting' | 'open' | 'closed'>('connecting');
+  const [connection, setConnection] = useState<'connecting' | 'reconnecting' | 'open' | 'closed'>('connecting');
   const [playbackSync, setPlaybackSync] = useState<'waiting' | 'applying' | 'ready' | 'play-required' | 'unavailable'>('waiting');
   const [stale, setStale] = useState(false);
   const [remoteAction, setRemoteAction] = useState<{ action: string; name: string } | null>(null);
+  const [settingsBusy, setSettingsBusy] = useState(false);
+  const [subtitleBusy, setSubtitleBusy] = useState(false);
+  const [subtitleItems, setSubtitleItems] = useState<SubtitleItem[]>([]);
+  const [subtitleLoading, setSubtitleLoading] = useState(false);
+  const [subtitleListError, setSubtitleListError] = useState<string | null>(null);
+  const [subtitleReload, setSubtitleReload] = useState(0);
+  const [subtitleFailed, setSubtitleFailed] = useState(false);
+  const [subtitleRetry, setSubtitleRetry] = useState(0);
+  const [subtitleRetryPending, setSubtitleRetryPending] = useState(false);
+  const settingsSequenceRef = useRef(0);
+  const subtitleSequenceRef = useRef(0);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const trackRef = useRef<HTMLTrackElement | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const suppressSyncRef = useRef(false);
   const pendingSyncRef = useRef<WatchRoomView | null>(null);
@@ -105,29 +124,25 @@ export const WatchPartyView: React.FC<Props> = ({
   const remoteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastSnapshotRef = useRef(0);
   const receivedSnapshotRef = useRef(false);
+  const activeRoomRef = useRef(activeRoom);
+  activeRoomRef.current = activeRoom;
   const applyRevisionRef = useRef(0);
   const mountedRef = useRef(false);
   const ownerRef = useRef(user.id);
   ownerRef.current = user.id;
   const requestsRef = useRef(new Set<AbortController>());
-  const joiningRef = useRef(false);
-  const joinSequenceRef = useRef(0);
+  const navigationRef = useRef(0);
   const candidateRequestRef = useRef<AbortController | null>(null);
   const candidateSequenceRef = useRef(0);
   const scopeRef = useRef(videoScope);
   scopeRef.current = videoScope;
-  const sourceRef = useRef(sourceType);
-  sourceRef.current = sourceType;
-  const videoEditedRef = useRef(false);
-  const switchEditedRef = useRef(false);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
       applyRevisionRef.current += 1;
-      joiningRef.current = false;
-      joinSequenceRef.current += 1;
+      navigationRef.current += 1;
       for (const controller of requestsRef.current) controller.abort();
       requestsRef.current.clear();
       if (remoteTimerRef.current) clearTimeout(remoteTimerRef.current);
@@ -156,7 +171,23 @@ export const WatchPartyView: React.FC<Props> = ({
     }
   };
 
-  const applyPlaybackState = (room: WatchRoomView) => {
+  const navigationCurrent = (generation: number) => mountedRef.current && ownerRef.current === user.id && navigationRef.current === generation;
+  const beginNavigation = () => {
+    const generation = ++navigationRef.current;
+    setCreating(false);
+    setJoining(false);
+    setSwitching(false);
+    setShowSwitchModal(false);
+    return generation;
+  };
+  const clearRoom = () => {
+    beginNavigation();
+    activeRoomRef.current = null;
+    pendingSyncRef.current = null;
+    setActiveRoom(null);
+  };
+
+  const applyPlaybackState = (room: WatchRoomView, force = false) => {
     const revision = ++applyRevisionRef.current;
     const video = videoRef.current;
     if (!video || video.readyState < 1) {
@@ -171,7 +202,7 @@ export const WatchPartyView: React.FC<Props> = ({
     const elapsed = room.is_playing ? Math.max(0, Date.now() / 1000 - room.updated_at) * room.playback_rate : 0;
     const time = room.current_time_sec + Math.min(elapsed, 3);
     try {
-      if (Math.abs(video.currentTime - time) > 1.5) video.currentTime = time;
+      if (Math.abs(video.currentTime - time) > (force ? 0.01 : 1.5)) video.currentTime = time;
       video.playbackRate = room.playback_rate;
       if (room.is_playing && video.paused) {
         void video.play().then(() => {
@@ -221,12 +252,6 @@ export const WatchPartyView: React.FC<Props> = ({
       );
       if (controller.signal.aborted || !mountedRef.current || ownerRef.current !== owner || scopeRef.current !== scope || sequence !== candidateSequenceRef.current) return;
       setDriveVideos(vids);
-      if (vids.length > 0 && sourceRef.current === 'drive' && !videoEditedRef.current) {
-        setVideoPathOrUrl((previous) => previous || vids[0].rel_path);
-      }
-      if (vids.length > 0 && !switchEditedRef.current) {
-        setSwitchPath((previous) => previous || vids[0].rel_path);
-      }
     } catch {} finally {
       requestsRef.current.delete(controller);
       if (candidateRequestRef.current === controller) candidateRequestRef.current = null;
@@ -235,7 +260,6 @@ export const WatchPartyView: React.FC<Props> = ({
 
   useEffect(() => {
     if (preselectedVideo) {
-      videoEditedRef.current = true;
       setSourceType('drive');
       setVideoScope(preselectedVideo.scope);
       setVideoPathOrUrl(preselectedVideo.path);
@@ -251,7 +275,7 @@ export const WatchPartyView: React.FC<Props> = ({
     if (initialRoomCode) {
       void handleJoinRoom(`${window.location.origin}/watch/${encodeURIComponent(initialRoomCode)}${window.location.hash}`);
     } else {
-      setActiveRoom(null);
+      clearRoom();
     }
   }, [initialRoomCode]);
 
@@ -262,11 +286,16 @@ export const WatchPartyView: React.FC<Props> = ({
       activeRoom.room_code
     )}`;
 
-    const ws = new WebSocket(wsUrl);
     const media = videoRef.current;
     if (media && media.getAttribute('src') !== activeRoom.stream_url) media.src = activeRoom.stream_url;
-    wsRef.current = ws;
-    let deliberateClose = false;
+    const code = activeRoom.room_code;
+    const owner = user.id;
+    let disposed = false;
+    let socket: WebSocket | null = null;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let attempts = 0;
+    let preflightController: AbortController | null = null;
+    const alive = () => !disposed && mountedRef.current && ownerRef.current === owner;
     setConnection('connecting');
     setPlaybackSync('waiting');
     setRemoteAction(null);
@@ -274,62 +303,114 @@ export const WatchPartyView: React.FC<Props> = ({
     setStale(false);
     lastSnapshotRef.current = Date.now();
     receivedSnapshotRef.current = false;
-    const code = activeRoom.room_code;
-    const current = () => mountedRef.current && wsRef.current === ws && ownerRef.current === user.id;
-    ws.onopen = () => { if (current()) setConnection('open'); };
-    ws.onerror = () => { if (current()) setConnection('closed'); };
-    const freshness = setInterval(() => {
-      if (current()) setStale(Date.now() - lastSnapshotRef.current > 25000);
-    }, 1000);
-
-    ws.onmessage = (ev) => {
-      if (!current()) return;
-      try {
-        const data = JSON.parse(ev.data);
-        if (data.type === 'room_closed') {
-          deliberateClose = true;
-          setConnection('closed');
-          suppressSyncRef.current = true;
-          videoRef.current?.pause();
-          setActiveRoom(null);
-          loadRooms();
-          notify('err', msg("watchparty.text_9803f8baad"));
-          return;
+    const schedule = () => {
+      if (!alive() || retryTimer) return;
+      wsRef.current = null;
+      receivedSnapshotRef.current = false;
+      pendingSyncRef.current = null;
+      applyRevisionRef.current += 1;
+      suppressSyncRef.current = true;
+      setConnection('reconnecting');
+      retryTimer = setTimeout(() => { retryTimer = null; void connect(true); }, reconnectDelay(attempts++));
+    };
+    const connect = async (preflight: boolean) => {
+      if (!alive()) return;
+      if (preflight) {
+        const controller = new AbortController();
+        preflightController = controller;
+        requestsRef.current.add(controller);
+        try {
+          const response = await fetch(`/api/watch/rooms/${encodeURIComponent(code)}`, {
+            signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]),
+          });
+          if (!alive() || controller.signal.aborted) return;
+          if ([401, 403, 404].includes(response.status)) {
+            const data = await response.json().catch(() => ({}));
+            if (!alive()) return;
+            disposed = true;
+            setConnection('closed');
+            clearRoom();
+            notify('err', apiMessage(data) || msg('watchparty.text_501dead8fc'));
+            return;
+          }
+          if (!response.ok) { schedule(); return; }
+        } catch { if (alive() && !controller.signal.aborted) schedule(); return; }
+        finally {
+          requestsRef.current.delete(controller);
+          if (preflightController === controller) preflightController = null;
         }
-        if (data.room?.room_code === code) {
+      }
+      if (!alive()) return;
+      let ws: WebSocket;
+      try { ws = new WebSocket(wsUrl); } catch { schedule(); return; }
+      socket = ws;
+      wsRef.current = ws;
+      receivedSnapshotRef.current = false;
+      lastSnapshotRef.current = Date.now();
+      const current = () => alive() && wsRef.current === ws && activeRoomRef.current?.room_code === code;
+      ws.onopen = () => { if (current()) setConnection('open'); };
+      ws.onerror = () => { if (current()) { try { ws.close(); } finally { schedule(); } } };
+      ws.onclose = () => { if (current()) schedule(); };
+      ws.onmessage = (ev) => {
+        if (!current()) return;
+        try {
+          const data = JSON.parse(ev.data);
+          if (data.type === 'room_closed') {
+            disposed = true;
+            setConnection('closed');
+            clearRoom();
+            void loadRooms();
+            notify('err', msg('watchparty.text_9803f8baad'));
+            return;
+          }
+          if (data.type === 'room_error') {
+            notify('err', apiMessage(data) || msg('watchparty.roomOperationFailed'));
+            if (!data.room && activeRoomRef.current) applyPlaybackState(activeRoomRef.current, true);
+          }
+          if (data.room?.room_code !== code) return;
           const rm: WatchRoomView = data.room;
+          const previous = activeRoomRef.current;
+          if ((rm.media_revision ?? 1) < (previous?.media_revision ?? 1)) return;
+          const sourceChanged = (previous?.media_revision ?? 1) !== (rm.media_revision ?? 1)
+            || previous?.stream_url !== rm.stream_url || videoRef.current?.getAttribute('src') !== rm.stream_url;
+          activeRoomRef.current = rm;
           lastSnapshotRef.current = Date.now();
           receivedSnapshotRef.current = true;
+          attempts = 0;
           setStale(false);
-          setActiveRoom((previous) => ({ ...rm, invite_url: previous?.invite_url }));
+          setActiveRoom((old) => ({ ...rm, invite_url: old?.invite_url }));
           if (data.type === 'room_event' && data.sender && data.sender !== user.email
             && ['play', 'pause', 'seek', 'rate', 'switch_video'].includes(data.action)) {
             setRemoteAction({ action: data.action, name: data.sender.split('@')[0] });
             if (remoteTimerRef.current) clearTimeout(remoteTimerRef.current);
             remoteTimerRef.current = setTimeout(() => setRemoteAction(null), 3500);
           }
-          if (data.action === 'switch_video') {
+          if (sourceChanged) {
+            applyRevisionRef.current += 1;
             pendingSyncRef.current = rm;
             suppressSyncRef.current = true;
             setPlaybackSync('waiting');
-          } else if (data.sender !== user.email && !['chat', 'members'].includes(data.action)) {
-            applyPlaybackState(rm);
+          } else {
+            applyPlaybackState(rm, data.type === 'room_error');
           }
-        }
-      } catch {}
+        } catch {}
+      };
     };
-    ws.onclose = () => {
-      if (!deliberateClose && current()) {
-        setConnection('closed');
-        applyRevisionRef.current += 1;
-        suppressSyncRef.current = true;
-        videoRef.current?.pause();
-        notify('err', msg("watchparty.text_c7b99aee1e"));
+    void connect(false);
+    const freshness = setInterval(() => {
+      if (alive() && wsRef.current && Date.now() - lastSnapshotRef.current > 25000) {
+        setStale(true);
+        const expired = wsRef.current;
+        schedule();
+        expired.close();
       }
-    };
+    }, 1000);
 
     return () => {
-      deliberateClose = true;
+      disposed = true;
+      preflightController?.abort();
+      receivedSnapshotRef.current = false;
+      if (retryTimer) clearTimeout(retryTimer);
       clearInterval(freshness);
       applyRevisionRef.current += 1;
       suppressSyncRef.current = true;
@@ -338,17 +419,134 @@ export const WatchPartyView: React.FC<Props> = ({
         media.removeAttribute('src');
         media.load();
       }
-      ws.close();
-      wsRef.current = null;
+      socket?.close();
+      if (wsRef.current === socket) wsRef.current = null;
       if (suppressTimerRef.current) clearTimeout(suppressTimerRef.current);
     };
+  }, [activeRoom?.room_code, user.id]);
+
+  const live = connection === 'open' && receivedSnapshotRef.current && !stale;
+  const canControl = live && Boolean(activeRoom && (!activeRoom.host_only || activeRoom.host_email === user.email));
+  const liveNow = () => wsRef.current?.readyState === WebSocket.OPEN && receivedSnapshotRef.current;
+  const canControlNow = () => liveNow() && Boolean(activeRoomRef.current && (!activeRoomRef.current.host_only || activeRoomRef.current.host_email === user.email));
+  const subtitleSrc = activeRoom?.video_source_type === 'drive' && activeRoom.subtitle_path && activeRoom.subtitle_url
+    ? activeRoom.subtitle_url + (subtitleRetry ? `${activeRoom.subtitle_url.includes('?') ? '&' : '?'}retry=${subtitleRetry}` : '') : null;
+  const subtitleSrcRef = useRef(subtitleSrc);
+  subtitleSrcRef.current = subtitleSrc;
+
+  useEffect(() => {
+    if (!activeRoom || !live || activeRoom.video_source_type !== 'drive') {
+      setSubtitleLoading(false);
+      return;
+    }
+    const controller = new AbortController();
+    requestsRef.current.add(controller);
+    const code = activeRoom.room_code;
+    const revision = activeRoom.media_revision ?? 1;
+    const owner = user.id;
+    setSubtitleItems([]);
+    setSubtitleListError(null);
+    setSubtitleLoading(true);
+    void (async () => {
+      try {
+        const response = await fetch(`/api/watch/rooms/${encodeURIComponent(code)}/subtitles`, { signal: controller.signal });
+        const data = await response.json();
+        if (controller.signal.aborted || !mountedRef.current || ownerRef.current !== owner
+          || activeRoomRef.current?.room_code !== code || (activeRoomRef.current.media_revision ?? 1) !== revision) return;
+        if (!response.ok) throw new Error(apiMessage(data) || msg('watchparty.subtitleListFailed'));
+        if (data.media_revision !== revision) throw new Error(msg('watchparty.subtitleChanged'));
+        setSubtitleItems(data.items);
+      } catch (error: any) {
+        if (!controller.signal.aborted && mountedRef.current && ownerRef.current === owner) setSubtitleListError(error.message || msg('watchparty.subtitleListFailed'));
+      } finally {
+        requestsRef.current.delete(controller);
+        if (!controller.signal.aborted && mountedRef.current && ownerRef.current === owner) setSubtitleLoading(false);
+      }
+    })();
+    return () => { controller.abort(); requestsRef.current.delete(controller); };
+  }, [activeRoom?.room_code, activeRoom?.media_revision, activeRoom?.video_source_type, live, subtitleReload, user.id]);
+
+  useEffect(() => { setSubtitleFailed(false); setSubtitleRetry(0); setSubtitleRetryPending(false); }, [activeRoom?.room_code, activeRoom?.media_revision, activeRoom?.subtitle_url]);
+  useEffect(() => {
+    const track = trackRef.current;
+    if (!track || !subtitleSrc) return;
+    const owner = user.id;
+    const current = () => mountedRef.current && ownerRef.current === owner && trackRef.current === track && subtitleSrcRef.current === subtitleSrc;
+    const loaded = () => {
+      if (!current()) return;
+      clearTimeout(timeout);
+      track.track.mode = 'showing';
+      setSubtitleFailed(false);
+      setSubtitleRetryPending(false);
+    };
+    const failed = () => {
+      if (!current()) return;
+      clearTimeout(timeout);
+      setSubtitleFailed(true);
+      setSubtitleRetryPending(false);
+    };
+    // Track load/error do not bubble, so observe the current native node directly.
+    const timeout = setTimeout(failed, 10000);
+    track.addEventListener('load', loaded);
+    track.addEventListener('error', failed);
+    if (track.readyState === 2) loaded();
+    else if (track.readyState === 3) failed();
+    return () => {
+      clearTimeout(timeout);
+      track.removeEventListener('load', loaded);
+      track.removeEventListener('error', failed);
+    };
+  }, [subtitleSrc, user.id]);
+  useEffect(() => {
+    settingsSequenceRef.current += 1;
+    subtitleSequenceRef.current += 1;
+    setSettingsBusy(false);
+    setSubtitleBusy(false);
+    setSubtitleItems([]);
+    setSubtitleListError(null);
   }, [activeRoom?.room_code]);
+
+  const setHostOnly = async () => {
+    const room = activeRoomRef.current;
+    if (!room || !liveNow() || room.host_email !== user.email || settingsBusy) return;
+    const sequence = ++settingsSequenceRef.current;
+    const generation = navigationRef.current;
+    setSettingsBusy(true);
+    try {
+      await requestJson(`/api/watch/rooms/${encodeURIComponent(room.room_code)}/settings`, {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ host_only: !room.host_only }),
+      });
+    } catch (error: any) {
+      if (error.name !== 'AbortError' && navigationCurrent(generation) && activeRoomRef.current?.room_code === room.room_code) notify('err', error.message || msg('watchparty.roomOperationFailed'));
+    } finally { if (mountedRef.current && sequence === settingsSequenceRef.current) setSettingsBusy(false); }
+  };
+
+  const selectSubtitle = async (path: string) => {
+    const room = activeRoomRef.current;
+    if (!room || !canControlNow() || subtitleBusy || room.video_source_type !== 'drive') return;
+    const sequence = ++subtitleSequenceRef.current;
+    const generation = navigationRef.current;
+    setSubtitleBusy(true);
+    try {
+      await requestJson(`/api/watch/rooms/${encodeURIComponent(room.room_code)}/subtitles`, {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ media_revision: room.media_revision ?? 1, path: path || null }),
+      });
+    } catch (error: any) {
+      if (error.name !== 'AbortError' && navigationCurrent(generation) && activeRoomRef.current?.room_code === room.room_code) notify('err', error.message || msg('watchparty.roomOperationFailed'));
+    } finally { if (mountedRef.current && sequence === subtitleSequenceRef.current) setSubtitleBusy(false); }
+  };
 
   const sendWatchEvent = (
     action: 'play' | 'pause' | 'seek' | 'rate' | 'chat',
     extra?: any
   ) => {
-    if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN || connection !== 'open') return;
+    const room = activeRoomRef.current;
+    if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN || !receivedSnapshotRef.current) return;
+    if (action !== 'chat' && room?.host_only && room.host_email !== user.email) {
+      applyPlaybackState(room, true);
+      return;
+    }
     const v = videoRef.current;
     wsRef.current.send(
       JSON.stringify({
@@ -360,6 +558,14 @@ export const WatchPartyView: React.FC<Props> = ({
     );
   };
 
+  const handlePlayerAction = (action: 'play' | 'pause' | 'seek' | 'rate') => {
+    if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN || !receivedSnapshotRef.current || pendingSyncRef.current) return;
+    const room = activeRoomRef.current;
+    if (room?.host_only && room.host_email !== user.email) {
+      applyPlaybackState(room, true);
+    } else if (!suppressSyncRef.current) sendWatchEvent(action);
+  };
+
   const handleCreateRoom = async (e: React.FormEvent) => {
     e.preventDefault();
     if (creating) return;
@@ -368,6 +574,7 @@ export const WatchPartyView: React.FC<Props> = ({
       notify('err', msg("watchparty.text_bb54c18f2d"));
       return;
     }
+    const generation = beginNavigation();
     setCreating(true);
     try {
     const data = await requestJson('/api/watch/rooms', {
@@ -380,22 +587,22 @@ export const WatchPartyView: React.FC<Props> = ({
         video_path_or_url: selectedSource.trim(),
       }),
     });
+      if (!navigationCurrent(generation)) return;
       pendingSyncRef.current = data;
+      activeRoomRef.current = data;
       setActiveRoom(data);
       showRoomInAddress(data.room_code);
       loadRooms();
       notify('ok', msg("watchparty.text_98da34906c", { p0: data.room_code }));
     } catch (error: any) {
-      if (error.name !== 'AbortError') notify('err', error.message || msg('watchparty.text_fd83eda79d'));
-    } finally { if (mountedRef.current && ownerRef.current === user.id) setCreating(false); }
+      if (error.name !== 'AbortError' && navigationCurrent(generation)) notify('err', error.message || msg('watchparty.text_fd83eda79d'));
+    } finally { if (navigationCurrent(generation)) setCreating(false); }
   };
 
   const chooseScope = (scope: 'personal' | 'public') => {
     if (scope === videoScope) return;
     candidateRequestRef.current?.abort();
     candidateSequenceRef.current += 1;
-    videoEditedRef.current = false;
-    switchEditedRef.current = false;
     setDriveVideos([]);
     setVideoPathOrUrl('');
     setSwitchPath('');
@@ -412,11 +619,13 @@ export const WatchPartyView: React.FC<Props> = ({
 
   const handleSwitchVideo = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeRoom || !switchPath.trim() || switching) return;
+    if (!activeRoom || !switchPath.trim() || switching || !canControlNow() || activeRoomRef.current?.room_code !== activeRoom.room_code) return;
     const isUrl = switchPath.startsWith('http://') || switchPath.startsWith('https://');
+    const generation = navigationRef.current;
+    const code = activeRoom.room_code;
     setSwitching(true);
     try {
-    const data = await requestJson(`/api/watch/rooms/${activeRoom.room_code}/video`, {
+    await requestJson(`/api/watch/rooms/${activeRoom.room_code}/video`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -425,23 +634,18 @@ export const WatchPartyView: React.FC<Props> = ({
         video_path_or_url: switchPath.trim(),
       }),
     });
-      pendingSyncRef.current = data;
-      setPlaybackSync('waiting');
-      suppressSyncRef.current = true;
-      setActiveRoom(data);
+      if (!navigationCurrent(generation) || activeRoomRef.current?.room_code !== code) return;
       setShowSwitchModal(false);
       notify('ok', msg("watchparty.text_eb293c1423"));
     } catch (error: any) {
-      if (error.name !== 'AbortError') notify('err', error.message || msg('watchparty.text_d08fd4224a'));
-    } finally { if (mountedRef.current && ownerRef.current === user.id) setSwitching(false); }
+      if (error.name !== 'AbortError' && navigationCurrent(generation) && activeRoomRef.current?.room_code === code) notify('err', error.message || msg('watchparty.text_d08fd4224a'));
+    } finally { if (navigationCurrent(generation)) setSwitching(false); }
   };
 
   const handleJoinRoom = async (codeRaw: string) => {
     const parsed = parseRoomEntry(codeRaw, window.location.origin);
     if (!parsed) { notify('err', msg('watchparty.joinInvalid')); return; }
-    if (joiningRef.current) return;
-    joiningRef.current = true;
-    const sequence = ++joinSequenceRef.current;
+    const generation = beginNavigation();
     setJoining(true);
     const { code, inviteToken } = parsed;
     try {
@@ -451,27 +655,29 @@ export const WatchPartyView: React.FC<Props> = ({
             body: JSON.stringify({ invite_token: inviteToken }),
           })
         : await requestJson(`/api/watch/rooms/${encodeURIComponent(code)}`);
+      if (!navigationCurrent(generation)) return;
       if (inviteToken && parseRoomEntry(window.location.href, window.location.origin)?.code === code) {
         window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search);
       }
-      setActiveRoom(data);
-      pendingSyncRef.current = data;
+      if (activeRoomRef.current?.room_code !== code || !receivedSnapshotRef.current) {
+        activeRoomRef.current = data;
+        setActiveRoom(data);
+        pendingSyncRef.current = data;
+      }
       showRoomInAddress(code);
       loadRooms();
     } catch (error) {
-      if (!(error instanceof Error && error.name === 'AbortError')) notify('err', error instanceof Error ? error.message : msg("watchparty.text_501dead8fc"));
+      if (navigationCurrent(generation) && !(error instanceof Error && error.name === 'AbortError')) notify('err', error instanceof Error ? error.message : msg("watchparty.text_501dead8fc"));
     } finally {
-      if (sequence === joinSequenceRef.current) {
-        joiningRef.current = false;
-        if (mountedRef.current && ownerRef.current === user.id) setJoining(false);
-      }
+      if (navigationCurrent(generation)) setJoining(false);
     }
   };
 
   if (activeRoom) {
     const shareUrl = activeRoom.invite_url ? `${window.location.origin}${activeRoom.invite_url}` : '';
-    const syncState = connection === 'closed' ? 'closed' : connection === 'connecting' ? 'connecting' : stale ? 'stale' : !receivedSnapshotRef.current ? 'waiting' : playbackSync;
+    const syncState = connection === 'closed' ? 'closed' : connection === 'reconnecting' ? 'reconnecting' : connection === 'connecting' ? 'connecting' : stale ? 'stale' : !receivedSnapshotRef.current ? 'waiting' : playbackSync;
     const syncLabel = syncState === 'closed' ? tr('watchparty.syncDisconnected') : syncState === 'connecting' ? tr('watchparty.syncConnecting')
+      : syncState === 'reconnecting' ? tr('watchparty.reconnecting')
       : syncState === 'stale' ? tr('watchparty.syncStale') : syncState === 'waiting' ? tr('watchparty.syncWaiting')
       : syncState === 'play-required' ? tr('watchparty.syncPlayRequired') : syncState === 'unavailable' ? tr('watchparty.syncUnavailable')
       : syncState === 'applying' ? tr('watchparty.syncApplying') : tr('watchparty.syncConnected');
@@ -480,7 +686,6 @@ export const WatchPartyView: React.FC<Props> = ({
       : remoteAction?.action === 'seek' ? tr('watchparty.remoteSeek', { name: remoteAction.name })
       : remoteAction?.action === 'rate' ? tr('watchparty.remoteRate', { name: remoteAction.name })
       : remoteAction ? tr('watchparty.remoteVideo', { name: remoteAction.name }) : null;
-
     return (
       <div className="bg-white rounded-3xl border border-[#E1E3E1] p-6 space-y-5">
         {/* 房间顶栏 */}
@@ -497,7 +702,15 @@ export const WatchPartyView: React.FC<Props> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {activeRoom.host_email === user.email
+              ? <button type="button" role="switch" aria-checked={Boolean(activeRoom.host_only)} disabled={!live || settingsBusy} onClick={() => { void setHostOnly(); }}
+                  className="inline-flex items-center gap-2 rounded-full bg-[#F0F4F9] px-3.5 py-2 text-xs text-[#444746] disabled:opacity-40">
+                  <span className={`relative h-4 w-7 rounded-full ${activeRoom.host_only ? 'bg-[#0B57D0]' : 'bg-[#747775]'}`}><span className={`absolute top-0.5 h-3 w-3 rounded-full bg-white transition-all ${activeRoom.host_only ? 'left-3.5' : 'left-0.5'}`} /></span>
+                  {tr(activeRoom.host_only ? 'watchparty.hostOnlyControl' : 'watchparty.sharedControl')}
+                </button>
+              : <span className="rounded-full bg-[#F0F4F9] px-3 py-2 text-xs text-[#5F6368]">{tr(activeRoom.host_only ? 'watchparty.hostOnlyControl' : 'watchparty.sharedControl')}</span>}
             <button
+              disabled={!canControl}
               onClick={() => setShowSwitchModal(true)}
               className="px-3.5 py-2 rounded-full bg-[#F0F4F9] hover:bg-[#E9EEF6] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
             >
@@ -505,8 +718,11 @@ export const WatchPartyView: React.FC<Props> = ({
 
             <button
               onClick={async () => {
-                setCopiedCode(await copyText(activeRoom.room_code));
-                setTimeout(() => setCopiedCode(false), 2000);
+                const generation = navigationRef.current;
+                const copied = await copyText(activeRoom.room_code);
+                if (!navigationCurrent(generation)) return;
+                setCopiedCode(copied);
+                setTimeout(() => { if (navigationCurrent(generation)) setCopiedCode(false); }, 2000);
               }}
               className="px-3.5 py-2 rounded-full bg-[#F0F4F9] hover:bg-[#E9EEF6] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
             >
@@ -520,8 +736,11 @@ export const WatchPartyView: React.FC<Props> = ({
 
             {shareUrl && <button
               onClick={async () => {
-                setCopiedLink(await copyText(shareUrl));
-                setTimeout(() => setCopiedLink(false), 2000);
+                const generation = navigationRef.current;
+                const copied = await copyText(shareUrl);
+                if (!navigationCurrent(generation)) return;
+                setCopiedLink(copied);
+                setTimeout(() => { if (navigationCurrent(generation)) setCopiedLink(false); }, 2000);
               }}
               className="px-4 py-2 rounded-full bg-[#0B57D0] text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
             >
@@ -531,9 +750,9 @@ export const WatchPartyView: React.FC<Props> = ({
 
             <button
               onClick={() => {
+                clearRoom();
                 window.history.pushState({ openServiceTab: 'watch' }, '', '/');
                 window.dispatchEvent(new PopStateEvent('popstate'));
-                setActiveRoom(null);
                 loadRooms();
               }}
               className="px-3.5 py-2 rounded-full bg-[#FCE8E6] text-[#B3261E] text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
@@ -558,7 +777,7 @@ export const WatchPartyView: React.FC<Props> = ({
                 }}
                 onPlay={() => {
                   setPlaybackSync('ready');
-                  if (!suppressSyncRef.current) sendWatchEvent('play');
+                  handlePlayerAction('play');
                 }}
                 onError={() => setPlaybackSync('unavailable')}
                 onWaiting={() => setPlaybackSync((old) => old === 'play-required' ? old : 'waiting')}
@@ -567,15 +786,18 @@ export const WatchPartyView: React.FC<Props> = ({
                   else setPlaybackSync((old) => old === 'play-required' || old === 'unavailable' ? old : 'ready');
                 }}
                 onPause={() => {
-                  if (!suppressSyncRef.current) sendWatchEvent('pause');
+                  handlePlayerAction('pause');
                 }}
                 onSeeked={() => {
-                  if (!suppressSyncRef.current) sendWatchEvent('seek');
+                  handlePlayerAction('seek');
                 }}
                 onRateChange={() => {
-                  if (!suppressSyncRef.current) sendWatchEvent('rate');
+                  handlePlayerAction('rate');
                 }}
-              />
+              >
+                {subtitleSrc && <track ref={trackRef} key={`${activeRoom.room_code}:${activeRoom.media_revision}:${subtitleSrc}`} kind="subtitles" srcLang="und"
+                  label={activeRoom.subtitle_path?.split('/').pop()} src={subtitleSrc} default />}
+              </video>
             </div>
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#444746] bg-[#F8FAFD] px-4 py-2.5 rounded-xl border border-[#E1E3E1]">
               <span role="status" data-testid="watch-sync-status" data-sync-state={syncState} className="inline-flex items-center gap-2">
@@ -583,11 +805,27 @@ export const WatchPartyView: React.FC<Props> = ({
               </span>
               {syncState === 'play-required' && <button type="button" onClick={() => applyPlaybackState(activeRoom)} className="font-medium text-[#0B57D0]">{tr('watchparty.playVideo')}</button>}
               <button
-                type="button" disabled={connection !== 'open' || playbackSync === 'waiting' || playbackSync === 'unavailable'} title={tr('watchparty.alignToMeHint')}
+                type="button" disabled={!canControl || playbackSync === 'waiting' || playbackSync === 'unavailable'} title={tr('watchparty.alignToMeHint')}
                 onClick={() => sendWatchEvent('seek')}
                 className="text-[#0B57D0] font-medium hover:underline disabled:opacity-40"
               >{tr('watchparty.alignToMe')}</button>
             </div>
+            {activeRoom.video_source_type === 'drive' && <div className="flex flex-wrap items-center gap-2 px-1 text-xs text-[#5F6368]">
+              <label className="flex min-w-0 items-center gap-2">{tr('watchparty.subtitleLabel')}
+                <select aria-label={tr('watchparty.subtitleLabel')} data-testid="watch-subtitle-select" value={activeRoom.subtitle_path || ''}
+                  disabled={!canControl || subtitleBusy || subtitleLoading} onChange={(event) => { void selectSubtitle(event.target.value); }}
+                  className="min-w-0 max-w-64 rounded-full border border-[#DADCE0] bg-white px-3 py-2 text-[#444746] disabled:opacity-40">
+                  <option value="">{tr('watchparty.subtitleOff')}</option>
+                  {activeRoom.subtitle_path && !subtitleItems.some((item) => item.rel_path === activeRoom.subtitle_path)
+                    && <option value={activeRoom.subtitle_path}>{activeRoom.subtitle_path.split('/').pop()}</option>}
+                  {subtitleItems.map((item) => <option key={item.rel_path} value={item.rel_path}>{item.name}</option>)}
+                </select>
+              </label>
+              {subtitleLoading ? <span role="status">{tr('watchparty.subtitleLoading')}</span>
+                : subtitleListError ? <span role="alert">{displayMessage(subtitleListError)} <button type="button" disabled={!live} onClick={() => setSubtitleReload((value) => value + 1)} className="text-[#0B57D0]">{tr('common.retry')}</button></span>
+                : !subtitleItems.length && <span>{tr('watchparty.subtitleEmpty')}</span>}
+              {subtitleFailed && <span role="alert" data-testid="watch-subtitle-error">{tr('watchparty.subtitleLoadFailed')} <button type="button" disabled={!live || subtitleRetryPending} onClick={() => { setSubtitleRetryPending(true); setSubtitleRetry((value) => value + 1); }} className="text-[#0B57D0]">{tr(subtitleRetryPending ? 'watchparty.subtitleLoading' : 'common.retry')}</button></span>}
+            </div>}
             {remoteText && <p role="status" data-testid="watch-remote-action" className="px-1 text-xs text-[#5F6368]">{remoteText}</p>}
           </div>
 
@@ -615,7 +853,7 @@ export const WatchPartyView: React.FC<Props> = ({
                 <button
                   key={quick}
                   type="button"
-                  disabled={connection !== 'open'}
+                  disabled={!live}
                   onClick={() => sendWatchEvent('chat', { text: quick })}
                   className="px-2.5 py-1 rounded-full bg-white border border-[#E1E3E1] hover:bg-[#E9EEF6] text-[11px] cursor-pointer"
                 >
@@ -627,7 +865,7 @@ export const WatchPartyView: React.FC<Props> = ({
             <form
               onSubmit={(e) => {
                 e.preventDefault();
-                if (!chatInput.trim() || connection !== 'open') return;
+                if (!chatInput.trim() || !liveNow()) return;
                 sendWatchEvent('chat', { text: chatInput.trim() });
                 setChatInput('');
               }}
@@ -642,7 +880,7 @@ export const WatchPartyView: React.FC<Props> = ({
               />
               <button
                 type="submit"
-                disabled={connection !== 'open'}
+                disabled={!live}
                 className="p-2 rounded-full bg-[#0B57D0] text-white cursor-pointer"
               >
                 <Send className="w-3.5 h-3.5" />
@@ -664,7 +902,7 @@ export const WatchPartyView: React.FC<Props> = ({
                   <label className="block text-xs text-[#444746] mb-1">{tr("watchparty.text_eead5babc7")}</label>
                   <select
                     value={switchCandidates.some((item) => item.rel_path === switchPath) ? switchPath : ''}
-                    onChange={(e) => { switchEditedRef.current = true; setSwitchPath(e.target.value); }}
+                    onChange={(e) => setSwitchPath(e.target.value)}
                     className="w-full px-3.5 py-2 rounded-xl border border-[#E1E3E1] text-xs"
                   >
                     <option value="" disabled>{tr('watchparty.text_eead5babc7')}</option>
@@ -681,7 +919,7 @@ export const WatchPartyView: React.FC<Props> = ({
                 <input
                   type="text"
                   value={switchPath}
-                  onChange={(e) => { switchEditedRef.current = true; setSwitchPath(e.target.value); }}
+                  onChange={(e) => setSwitchPath(e.target.value)}
                   placeholder={tr("watchparty.text_93b779a417")}
                   className="w-full px-3.5 py-2 rounded-xl border border-[#E1E3E1] text-xs"
                 />
@@ -695,7 +933,7 @@ export const WatchPartyView: React.FC<Props> = ({
                 <button
                   type="submit"
                   className="px-5 py-2 rounded-full bg-[#0B57D0] text-white text-xs font-medium cursor-pointer"
-                  disabled={switching}
+                  disabled={switching || !canControl}
                 >{switching ? tr('watchparty.switching') : tr("watchparty.text_8d56750262")}</button>
               </div>
             </form>
@@ -803,7 +1041,7 @@ export const WatchPartyView: React.FC<Props> = ({
                 <select
                   data-testid="watch-create-source"
                   value={videoPathOrUrl}
-                  onChange={(e) => { videoEditedRef.current = true; setVideoPathOrUrl(e.target.value); }}
+                  onChange={(e) => setVideoPathOrUrl(e.target.value)}
                   className="w-full px-3.5 py-2.5 rounded-xl border border-[#E1E3E1] text-xs"
                 >
                   <option value="" disabled>{tr('watchparty.text_eead5babc7')}</option>
@@ -818,7 +1056,7 @@ export const WatchPartyView: React.FC<Props> = ({
                   type="text"
                   data-testid="watch-create-source"
                   value={videoPathOrUrl}
-                  onChange={(e) => { videoEditedRef.current = true; setVideoPathOrUrl(e.target.value); }}
+                  onChange={(e) => setVideoPathOrUrl(e.target.value)}
                   placeholder={tr("watchparty.text_198a3e686c")}
                   className="w-full px-3.5 py-2.5 rounded-xl border border-[#E1E3E1] text-xs"
                 />
@@ -867,7 +1105,7 @@ export const WatchPartyView: React.FC<Props> = ({
                   </div>
                   <div className="flex items-center gap-2">
                     <button
-                      onClick={() => setActiveRoom(r)}
+                      onClick={() => { void handleJoinRoom(r.room_code); }}
                       className="px-4 py-2 rounded-full bg-[#0B57D0] text-white text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
                     >
                       <Play className="w-3.5 h-3.5" />{tr("watchparty.text_f88182fcd5")}</button>

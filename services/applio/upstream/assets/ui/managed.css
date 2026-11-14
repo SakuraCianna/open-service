@@ -38,6 +38,21 @@ body, .gradio-container, .dark .gradio-container {
 .gradio-container code, .gradio-container pre, .gradio-container textarea.code {
   font-family: var(--font-mono);
 }
+.applio-page .wrap:has(> .wrap-inner input[role="combobox"]),
+.applio-page [data-testid="textbox"],
+.applio-page label > input[type="number"] {
+  box-sizing: border-box;
+  border: 1px solid var(--input-border-color) !important;
+  border-radius: var(--input-radius, 8px) !important;
+  background: var(--input-background-fill);
+}
+.applio-page .wrap:has(> .wrap-inner input[role="combobox"]):focus-within,
+.applio-page [data-testid="textbox"]:focus,
+.applio-page label > input[type="number"]:focus {
+  border-color: var(--input-border-color-focus) !important;
+  outline: 2px solid color-mix(in srgb, var(--input-border-color-focus) 18%, transparent);
+  outline-offset: 1px;
+}
 #applio-terminal textarea {
   font-family: "Google Sans Code", "Noto Sans SC", monospace !important;
   background: #f8fbff !important; color: #243247 !important;

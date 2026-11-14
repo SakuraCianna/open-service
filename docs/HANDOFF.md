@@ -243,6 +243,8 @@ Docker 入口、真实 Core 创建 Applio、Core→Gradio HTTP/SSE GPU 训练与
 
 ## 6. 已知限制与按需后续
 
+本批放映室重连、房主控制开关、同目录 SRT / VTT 字幕，以及默认原音频下载、主动音频选择与 Gradio 控件边框的接口和验证边界见 [放映室与下载更新](WATCH_RESILIENCE.md)。重连恢复仍依赖当前 Core 内存中的房间，不能跨 Core 重启恢复。
+
 网盘基础体验新增多选与跨目录移动、站内删除确认、PDF 和同目录预览切换；接口、文件安全与 Windows Docker 兼容细节见 [网盘基础体验](DRIVE_EXPERIENCE.md)。搜索、回收站和 ZIP 未包含在此批次。
 
 1. 当前 Caddy/Core/Drive 全 Docker 入口已验证，后续变更通过容器构建和测试后更新，不再启动 Windows 原生调试进程。新增依赖应同时核对实际运行镜像，不能只在构建阶段可用。

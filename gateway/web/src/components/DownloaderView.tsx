@@ -28,8 +28,9 @@ export const DownloaderView: React.FC<Props> = ({ userEmail, notify, onOpenDrive
   useLocale();
   const [url, setUrl] = useState('');
   const [formatMode, setFormatMode] = useState<
-    'wav_applio' | 'mp3_320k' | 'flac' | 'mp4_best'
-  >('wav_applio');
+    'audio_original' | 'wav_applio' | 'mp3_320k' | 'flac' | 'mp4_best'
+  >('audio_original');
+  const [mp3Bitrate, setMp3Bitrate] = useState(320);
   const [tasks, setTasks] = useState<ExtractTask[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const mounted = useRef(false);
@@ -89,7 +90,7 @@ export const DownloaderView: React.FC<Props> = ({ userEmail, notify, onOpenDrive
         method: 'POST',
         signal: controller.signal,
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url: url.trim(), format_mode: formatMode }),
+        body: JSON.stringify({ url: url.trim(), format_mode: formatMode === 'mp3_320k' ? `mp3_${mp3Bitrate}k` : formatMode }),
       });
       const data = await res.json();
       if (!current()) return;
@@ -119,7 +120,11 @@ export const DownloaderView: React.FC<Props> = ({ userEmail, notify, onOpenDrive
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          <div data-testid="download-formats" className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+            <button type="button" aria-pressed={formatMode === 'audio_original'} onClick={() => setFormatMode('audio_original')}
+              className={`rounded-2xl border p-3.5 text-left transition ${formatMode === 'audio_original' ? 'border-[#0B57D0] bg-[#D3E3FD]/40' : 'border-[#E1E3E1] bg-[#F8FAFD]'}`}>
+              <span className="flex items-center gap-2 text-xs font-medium text-[#041E49]"><AudioLines className="h-4 w-4 text-[#0B57D0]" />{tr('downloader.formatOriginal')}</span>
+            </button>
             <button
               type="button"
               aria-pressed={formatMode === 'wav_applio'}
@@ -132,7 +137,6 @@ export const DownloaderView: React.FC<Props> = ({ userEmail, notify, onOpenDrive
             >
               <div className="flex items-center gap-2 text-xs font-medium text-[#041E49]">
                 <Mic2 className="w-4 h-4 text-[#0B57D0]" />{tr('downloader.formatWav')}</div>
-              <span className="mt-3 inline-block max-w-full truncate rounded-lg bg-white/80 px-2 py-1 font-mono-google text-[11px] text-[#5F6368]">applio/audios</span>
             </button>
 
             <button
@@ -147,7 +151,6 @@ export const DownloaderView: React.FC<Props> = ({ userEmail, notify, onOpenDrive
             >
               <div className="flex items-center gap-2 text-xs font-medium text-[#1F1F1F]">
                 <Music className="w-4 h-4 text-[#0B57D0]" />{tr('downloader.formatMp3')}</div>
-              <span className="mt-3 inline-block rounded-lg bg-white/80 px-2 py-1 font-mono-google text-[11px] text-[#5F6368]">downloads</span>
             </button>
 
             <button
@@ -162,7 +165,6 @@ export const DownloaderView: React.FC<Props> = ({ userEmail, notify, onOpenDrive
             >
               <div className="flex items-center gap-2 text-xs font-medium text-[#1F1F1F]">
                 <Music className="w-4 h-4 text-[#34A853]" />{tr('downloader.formatFlac')}</div>
-              <span className="mt-3 inline-block rounded-lg bg-white/80 px-2 py-1 font-mono-google text-[11px] text-[#5F6368]">downloads</span>
             </button>
 
             <button
@@ -177,10 +179,16 @@ export const DownloaderView: React.FC<Props> = ({ userEmail, notify, onOpenDrive
             >
               <div className="flex items-center gap-2 text-xs font-medium text-[#1F1F1F]">
                 <Video className="w-4 h-4 text-[#EA4335]" />{tr('downloader.formatMp4')}</div>
-              <span className="mt-3 inline-block rounded-lg bg-white/80 px-2 py-1 font-mono-google text-[11px] text-[#5F6368]">downloads</span>
             </button>
           </div>
 
+          {formatMode === 'mp3_320k' && <label className="flex flex-wrap items-center gap-3 text-xs text-[#444746]">
+            {tr('downloader.mp3Bitrate')}
+            <select aria-label={tr('downloader.mp3Bitrate')} value={mp3Bitrate} onChange={(event) => setMp3Bitrate(Number(event.target.value))}
+              className="rounded-xl border border-[#C4C7C5] bg-white px-3 py-2.5 text-sm outline-none focus:border-[#0B57D0] focus:ring-2 focus:ring-[#D3E3FD]">
+              {[128, 192, 256, 320].map((bitrate) => <option key={bitrate} value={bitrate}>{bitrate} kbps</option>)}
+            </select>
+          </label>}
           <div className="flex flex-col sm:flex-row gap-3">
             <input
               type="url"

@@ -1595,6 +1595,42 @@
     "zh-CN": "文件已保存到 {{path}}，原位置未清理完成，请检查后再操作",
     "en": "Files were saved to {{path}}, but the source could not be fully removed. Check both locations before continuing"
   },
+  "room.host_required": {
+    "zh-CN": "只有房主可以修改控制权限",
+    "en": "Only the host can change playback permissions"
+  },
+  "room.host_only": {
+    "zh-CN": "当前仅房主可以控制播放",
+    "en": "Only the host can control playback right now"
+  },
+  "room.media_changed": {
+    "zh-CN": "视频或字幕已切换，请重新选择字幕",
+    "en": "The video or subtitle has changed. Select the subtitle again"
+  },
+  "room.subtitle_unavailable": {
+    "zh-CN": "字幕不存在或当前不可用",
+    "en": "The subtitle was not found or is unavailable"
+  },
+  "room.subtitle_read_failed": {
+    "zh-CN": "无法读取网盘字幕，请重试",
+    "en": "Could not read the subtitle from Drive. Try again"
+  },
+  "room.subtitle_path_invalid": {
+    "zh-CN": "请选择当前视频同目录的 SRT 或 VTT 字幕",
+    "en": "Select an SRT or VTT subtitle from the video's folder"
+  },
+  "room.subtitle_too_large": {
+    "zh-CN": "字幕不能超过 2 MiB",
+    "en": "Subtitles must be no larger than 2 MiB"
+  },
+  "room.subtitle_encoding": {
+    "zh-CN": "字幕需要使用 UTF-8 编码",
+    "en": "Subtitles must use UTF-8 encoding"
+  },
+  "room.subtitle_invalid": {
+    "zh-CN": "字幕格式或时间轴无效",
+    "en": "The subtitle format or timestamps are invalid"
+  },
   "conversion.result_inaccessible": {
     "en": "The conversion result was not found or is not available to this account",
     "zh-CN": "转换结果不存在或不属于当前账号"

@@ -258,8 +258,33 @@ export async function runToolboxBrowser({ onProgress } = {}) {
     await waitFor(`document.body?.innerText.includes('我的网盘')`);
     await click('工具箱','#service-navigation');
     await tab('音频编辑');
-    await waitFor(`document.querySelector('#tool-audio [aria-label="选择音频"]')?.value`);
+    await waitFor(`document.querySelector('#tool-audio [aria-label="选择音频"]')?.options.length===3`);
+    const assertNoAudioSelection = async () => {
+      assert.equal(await evaluate(`document.querySelector('#tool-audio [aria-label="选择音频"]')?.value`), '');
+      assert.equal(await evaluate(`document.querySelector('#tool-audio [data-testid="audio-save-file"]').disabled`), true);
+      assert.equal(await evaluate(`document.querySelector('#tool-audio [aria-label="试听"]').disabled`), true);
+      assert.equal(await evaluate(`document.querySelector('#tool-audio audio').getAttribute('src')`), null);
+      assert.equal(await evaluate(`document.querySelector('#tool-audio [data-testid="audio-suggested-name"]')===null`), true);
+    };
+    await assertNoAudioSelection();
+    assert.equal(apiCalls.filter(([, pathname]) => ['/api/toolbox/audio/preview', '/api/drive/download'].includes(pathname)).length, 0, 'Listing audio files cannot load a preview');
+    await click('English');
+    await waitFor(`document.querySelector('#tool-audio [aria-label="Choose audio"]')?.value===''`);
+    assert.equal(await evaluate(`document.querySelector('#tool-audio [data-testid="audio-save-file"]').disabled`), true);
+    await click('中文');
+    await screenshotsFor('audio-empty');
+    await setValue('#tool-audio [aria-label="选择音频"]', 'applio/audios/主唱片段.wav');
     await waitFor(`document.querySelector('#tool-audio [aria-label="音频波形"] path')?.getAttribute('d')?.length>100`);
+    await setValue('#tool-audio [aria-label="选择音频"]', '');
+    await waitFor(`document.querySelector('#tool-audio [data-testid="audio-save-file"]').disabled`);
+    await assertNoAudioSelection();
+    await evaluate(`window.__toolboxBeforeReload=true`);
+    await page.send('Page.reload');
+    await waitFor(`!window.__toolboxBeforeReload && document.readyState==='complete' && [...document.querySelectorAll('#service-navigation button')].some(node=>node.textContent.trim()==='工具箱')`);
+    await click('工具箱','#service-navigation');
+    await tab('音频编辑');
+    await waitFor(`document.querySelector('#tool-audio [aria-label="选择音频"]')?.options.length===3`);
+    await assertNoAudioSelection();
     await evaluate(`Promise.race([Promise.all([document.fonts.load('400 16px "Noto Sans SC"','音频图片文档工具箱中文'),document.fonts.load('500 16px "Google Sans"','Open-Service'),document.fonts.load('500 16px "Google Sans Code"','123456')]),new Promise(resolve=>setTimeout(resolve,12000))])`);
     assert.equal(await evaluate(`document.fonts.check('400 16px "Noto Sans SC"','音频')`),true);
 
@@ -309,6 +334,9 @@ export async function runToolboxBrowser({ onProgress } = {}) {
 
     await click('混音','#tool-audio');
     await waitFor(`document.querySelectorAll('#tool-audio [aria-label="音频波形"]').length===2`);
+    assert.equal(await evaluate(`document.querySelector('#tool-audio [aria-label="选择伴奏"]').value`), '');
+    assert.equal(await evaluate(`document.querySelector('#tool-audio [data-testid="audio-save-file"]').disabled`), true);
+    await setValue('#tool-audio [aria-label="选择伴奏"]', 'applio/audios/轻柔伴奏.wav');
     await waitFor(`document.querySelectorAll('#tool-audio [data-wave-timeline]').length===2&&[...document.querySelectorAll('#tool-audio [data-wave-timeline]')].every(node=>node.firstElementChild.textContent==='00:00'&&node.lastElementChild.textContent==='00:16')`);
     assert.equal(await evaluate(`document.querySelectorAll('#tool-audio [data-wave-origin="0"]').length`),2);
     assert.equal(await evaluate(`document.querySelector('#tool-audio [data-testid="audio-suggested-name"]').textContent`),'录音示例(1)_mix_vocal_inst.mp3');
