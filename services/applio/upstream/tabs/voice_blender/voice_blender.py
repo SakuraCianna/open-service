@@ -6,7 +6,10 @@ sys.path.append(now_dir)
 
 from assets.i18n.i18n import I18nAuto
 from assets.app_shell import step_card
+from assets.file_picker import picker_actions
 from core import run_model_blender_script
+from rvc.lib.workspace import managed
+from tabs.inference.inference import get_files, path_choices
 
 i18n = I18nAuto()
 
@@ -40,34 +43,31 @@ def voice_blender_tab():
                 gr.Info(message)
         return result
 
-    with step_card(1, "Source Models", i18n, description="Drop files or paste paths for the two models to blend."):
+    def model_source(target, label):
+        if managed():
+            choices = path_choices([path for path in get_files("model") if path.lower().endswith(".pth")])
+            selector = gr.Dropdown(
+                label=i18n(label), choices=choices,
+                value=None, interactive=True, info=None if choices else i18n("No voice models yet"),
+            )
+            picker_actions(target, selector, i18n,
+                choices=lambda: path_choices([path for path in get_files("model") if path.lower().endswith(".pth")]))
+            return None, selector
+        uploaded = gr.File(
+            label=i18n("Drop your first model here or use the browse button" if target == "blend-a" else "Drop your second model here or use the browse button"),
+            file_types=[".pth"], type="filepath",
+        )
+        selected = gr.Textbox(label=i18n("Path to first model" if target == "blend-a" else "Path to second model"),
+            value="", interactive=True, placeholder=i18n("Enter path to model"),
+            info=i18n("You can also use a custom path."))
+        return uploaded, selected
+
+    with step_card(1, "Source Models", i18n, description=None if managed() else "Drop files or paste paths for the two models to blend."):
         with gr.Row():
             with gr.Column():
-                model_fusion_a_dropbox = gr.File(
-                    label=i18n("Drop your first model here or use the browse button"),
-                    file_types=[".pth"],
-                    type="filepath",
-                )
-                model_fusion_a = gr.Textbox(
-                    label=i18n("Path to first model"),
-                    value="",
-                    interactive=True,
-                    placeholder=i18n("Enter path to model"),
-                    info=i18n("You can also use a custom path."),
-                )
+                model_fusion_a_dropbox, model_fusion_a = model_source("blend-a", "First model")
             with gr.Column():
-                model_fusion_b_dropbox = gr.File(
-                    label=i18n("Drop your second model here or use the browse button"),
-                    file_types=[".pth"],
-                    type="filepath",
-                )
-                model_fusion_b = gr.Textbox(
-                    label=i18n("Path to second model"),
-                    value="",
-                    interactive=True,
-                    placeholder=i18n("Enter path to model"),
-                    info=i18n("You can also use a custom path."),
-                )
+                model_fusion_b_dropbox, model_fusion_b = model_source("blend-b", "Second model")
     with step_card(2, "Blend Settings", i18n, description="Name the output and set the blend ratio between models."):
         model_fusion_name = gr.Textbox(
             label=i18n("Model Name"),
@@ -111,14 +111,12 @@ def voice_blender_tab():
         outputs=[model_fusion_output_info, model_fusion_pth_output],
     )
 
-    model_fusion_a_dropbox.upload(
-        fn=update_model_fusion,
-        inputs=model_fusion_a_dropbox,
-        outputs=[model_fusion_a, model_fusion_a_dropbox],
-    )
-
-    model_fusion_b_dropbox.upload(
-        fn=update_model_fusion,
-        inputs=model_fusion_b_dropbox,
-        outputs=[model_fusion_b, model_fusion_b_dropbox],
-    )
+    if not managed():
+        model_fusion_a_dropbox.upload(
+            fn=update_model_fusion, inputs=model_fusion_a_dropbox,
+            outputs=[model_fusion_a, model_fusion_a_dropbox],
+        )
+        model_fusion_b_dropbox.upload(
+            fn=update_model_fusion, inputs=model_fusion_b_dropbox,
+            outputs=[model_fusion_b, model_fusion_b_dropbox],
+        )

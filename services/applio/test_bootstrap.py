@@ -807,6 +807,100 @@ with module.workspace_operation(workspace, 'child'):
         self.assertEqual((app / ".open-service-image/logs/image.pth").read_bytes(), b"image model")
         self.assertEqual((self.workspace / "models/image.pth").read_bytes(), b"image model")
 
+    def test_image_defaults_do_not_seed_gitkeep_or_remove_existing_user_markers(self):
+        app = self.root / "app"
+        source = app / "assets/audios"
+        (source / "audio-others").mkdir(parents=True)
+        (source / ".gitkeep").write_bytes(b"image placeholder")
+        (source / "audio-others/.gitkeep").write_bytes(b"")
+        (source / "audio-others/sample.wav").write_bytes(b"image audio")
+        target = self.workspace / "audios"
+        target.mkdir()
+        (target / ".gitkeep").write_bytes(b"user-owned marker")
+        bootstrap.replace_app_link(app, "assets/audios", target, preserve=True)
+        self.assertEqual((target / ".gitkeep").read_bytes(), b"user-owned marker")
+        self.assertFalse((target / "audio-others/.gitkeep").exists())
+        self.assertEqual((target / "audio-others/sample.wav").read_bytes(), b"image audio")
+        self.assertEqual((app / ".open-service-image/assets/audios/.gitkeep").read_bytes(), b"image placeholder")
+
+    @unittest.skipUnless(sys.platform == "linux", "Cleanup is limited to the Linux Docker runtime")
+    def test_prepare_removes_only_the_known_empty_audio_placeholder(self):
+        app = self.root / "app"
+        (app / "assets").mkdir(parents=True)
+        (app / "assets/config_template.json").write_text("{}", encoding="utf-8")
+        public = self.root / "public"
+        public.mkdir()
+        known = self.workspace / "audios/audio-others/.gitkeep"
+        known.parent.mkdir(parents=True)
+        known.write_bytes(b"")
+        others = [self.workspace / "audios/.gitkeep", self.workspace / "models/.gitkeep",
+                  self.workspace / "audios/audio-others/subfolder/.gitkeep"]
+        for marker in others:
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            marker.write_bytes(b"")
+        audio = known.parent / "sample.wav"
+        audio.write_bytes(b"user audio")
+        self.addCleanup(setattr, tempfile, "tempdir", tempfile.tempdir)
+        self.addCleanup(setattr, sys, "pycache_prefix", sys.pycache_prefix)
+        with mock.patch.dict(os.environ), redirect_stdout(io.StringIO()):
+            bootstrap.prepare_workspace(app, self.workspace, public)
+        self.assertFalse(known.exists())
+        for marker in others:
+            self.assertTrue(marker.is_file(), str(marker))
+        self.assertEqual(audio.read_bytes(), b"user audio")
+
+    @unittest.skipUnless(sys.platform == "linux", "Cleanup is limited to the Linux Docker runtime")
+    def test_legacy_cleanup_preserves_nonempty_special_and_linked_entries(self):
+        marker = self.workspace / "audios/audio-others/.gitkeep"
+        marker.parent.mkdir(parents=True)
+        marker.write_bytes(b"user content")
+        self.assertFalse(bootstrap.remove_legacy_audio_placeholder(self.workspace))
+        self.assertEqual(marker.read_bytes(), b"user content")
+        marker.unlink()
+        marker.mkdir()
+        self.assertFalse(bootstrap.remove_legacy_audio_placeholder(self.workspace))
+        self.assertTrue(marker.is_dir())
+        marker.rmdir()
+        os.mkfifo(marker)
+        self.assertFalse(bootstrap.remove_legacy_audio_placeholder(self.workspace))
+        self.assertTrue(stat.S_ISFIFO(marker.lstat().st_mode))
+        marker.unlink()
+
+        outside = self.root / "outside"
+        outside.mkdir()
+        outside_marker = outside / ".gitkeep"
+        outside_marker.write_bytes(b"")
+        marker.symlink_to(outside_marker)
+        self.assertFalse(bootstrap.remove_legacy_audio_placeholder(self.workspace))
+        self.assertTrue(marker.is_symlink())
+        self.assertTrue(outside_marker.is_file())
+        marker.unlink()
+        marker.parent.rmdir()
+        marker.parent.symlink_to(outside, target_is_directory=True)
+        self.assertFalse(bootstrap.remove_legacy_audio_placeholder(self.workspace))
+        self.assertTrue(outside_marker.is_file())
+        marker.parent.unlink()
+        marker.parent.parent.rmdir()
+        marker.parent.parent.symlink_to(outside, target_is_directory=True)
+        (outside / "audio-others").mkdir()
+        (outside / "audio-others/.gitkeep").write_bytes(b"")
+        self.assertFalse(bootstrap.remove_legacy_audio_placeholder(self.workspace))
+        self.assertTrue((outside / "audio-others/.gitkeep").is_file())
+
+        workspace_link = self.root / "workspace-link"
+        workspace_link.symlink_to(self.workspace, target_is_directory=True)
+        self.assertFalse(bootstrap.remove_legacy_audio_placeholder(workspace_link))
+        self.assertTrue((outside / "audio-others/.gitkeep").is_file())
+
+    def test_legacy_cleanup_is_a_noop_outside_linux(self):
+        marker = self.workspace / "audios/audio-others/.gitkeep"
+        marker.parent.mkdir(parents=True)
+        marker.write_bytes(b"")
+        with mock.patch.object(bootstrap.sys, "platform", "win32"), mock.patch.object(bootstrap.os, "unlink") as unlink:
+            self.assertFalse(bootstrap.remove_legacy_audio_placeholder(self.workspace))
+        unlink.assert_not_called()
+        self.assertTrue(marker.is_file())
+
     def test_exdev_image_directory_backup_preserves_user_files_and_previous_backup(self):
         app = self.root / "app"
         audios = app / "assets/audios"

@@ -153,7 +153,29 @@ test('watch invitations, real sync UI states and downloader handoffs work in Chr
     };
     const click=text=>evaluate(`(()=>{const button=[...document.querySelectorAll('button')].find(node=>node.textContent.trim()===${JSON.stringify(text)});if(!button)throw Error('Missing button');button.click()})()`);
     const input=async(selector,value)=>{await evaluate(`(()=>{const node=document.querySelector(${JSON.stringify(selector)});Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(node,${JSON.stringify(value)});node.dispatchEvent(new Event('input',{bubbles:true}))})()`)};
-    const select=(selector,value)=>evaluate(`(()=>{const node=document.querySelector(${JSON.stringify(selector)});Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(node,${JSON.stringify(value)});node.dispatchEvent(new Event('change',{bubbles:true}))})()`);
+    const pointer=async(expression)=>{
+      const point=await evaluate(`(()=>{const node=${expression};if(!node)throw Error('Missing control');node.scrollIntoView({block:'nearest'});const r=node.getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2}})()`);
+      await page.send('Input.dispatchMouseEvent',{type:'mousePressed',...point,button:'left',clickCount:1});
+      await page.send('Input.dispatchMouseEvent',{type:'mouseReleased',...point,button:'left',clickCount:1});
+    };
+    const openSelect=async(selector)=>{
+      await waitFor(`document.querySelector(${JSON.stringify(selector)})?.disabled===false`);
+      if(!await evaluate(`document.querySelector(${JSON.stringify(selector)}).getAttribute('aria-expanded')==='true'`))await pointer(`document.querySelector(${JSON.stringify(selector)})`);
+      await waitFor(`document.querySelector('[role="listbox"]')!==null`);
+    };
+    const select=async(selector,value)=>{
+      await openSelect(selector);
+      await pointer(`[...document.querySelectorAll('[role="listbox"] [role="option"]')].find(node=>node.dataset.value===${JSON.stringify(value)})`);
+      await waitFor(`document.querySelector('[role="listbox"]')===null`);
+    };
+    const choices=async(selector,expected)=>{
+      await openSelect(selector);
+      await waitFor(`[...document.querySelectorAll('[role="listbox"] [role="option"]')].some(node=>node.dataset.value===${JSON.stringify(expected)})`);
+      const values=await evaluate(`[...document.querySelectorAll('[role="listbox"] [role="option"]')].map(node=>node.dataset.value)`);
+      await page.send('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+      await page.send('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape'});
+      await waitFor(`document.querySelector('[role="listbox"]')===null`);return values;
+    };
     const socket=`window.__sockets.filter(socket=>socket.url.includes('/api/watch/ws/')).at(-1)`;
     const emit=value=>evaluate(`${socket}.emit(${JSON.stringify(value)})`);
     const status=expected=>waitFor(`document.querySelector('[data-testid="watch-sync-status"]')?.dataset.syncState===${JSON.stringify(expected)}`);
@@ -167,7 +189,7 @@ test('watch invitations, real sync UI states and downloader handoffs work in Chr
     };
     await page.send('Page.navigate',{url:origin+'/__interface-flow'});
     await waitFor(`document.querySelector('[data-testid="watch-join-entry"]')!==null`);
-    await waitFor(`document.querySelector('[data-testid="watch-create-source"]')?.tagName==='SELECT'`);
+    await waitFor(`document.querySelector('[data-testid="watch-create-source"]')?.getAttribute('role')==='combobox'`);
     assert.equal(await evaluate(`document.querySelector('[data-testid="watch-create-source"]').value`),'');
     await capture('join');
 
@@ -220,7 +242,7 @@ test('watch invitations, real sync UI states and downloader handoffs work in Chr
       await waitFor(`document.querySelector('[data-testid="watch-subtitle-select"]')?.disabled===false`);
     });
     await t.test('manual subtitles parse in a real TextTrack, clear, and retry a load failure',async()=>{
-      await waitFor(`document.querySelector('[data-testid="watch-subtitle-select"] option[value="downloads/movie.en.srt"]')!==null`);
+      assert.ok((await choices('[data-testid="watch-subtitle-select"]','downloads/movie.en.srt')).includes('downloads/movie.en.srt'));
       assert.equal(await evaluate('document.querySelector("video track")===null'),true);
       assert.equal(await evaluate('document.querySelector("[data-testid=watch-subtitle-select]").value'),'');
       await select('[data-testid="watch-subtitle-select"]','downloads/movie.en.srt');
@@ -260,8 +282,8 @@ test('watch invitations, real sync UI states and downloader handoffs work in Chr
       holdSubtitleList=false;currentRoom={...currentRoom,media_revision:3,stream_url:'/third-held.mp4'};
       await emit({type:'room_event',action:'switch_video',sender:room.host_email,room:currentRoom});
       for(const pending of heldSubtitleLists.splice(0))await fulfill(pending.requestId,pending.value);
-      await waitFor(`document.querySelector('[data-testid="watch-subtitle-select"] option[value="downloads/newer.vtt"]')!==null`);
-      assert.equal(await evaluate(`document.querySelector('[data-testid="watch-subtitle-select"] option[value="downloads/older.srt"]')===null`),true);
+      const subtitleChoices=await choices('[data-testid="watch-subtitle-select"]','downloads/newer.vtt');
+      assert.ok(subtitleChoices.includes('downloads/newer.vtt'));assert.equal(subtitleChoices.includes('downloads/older.srt'),false);
       assert.equal(await evaluate(`document.querySelector('[data-testid="watch-subtitle-select"]').value`),'');
       await evaluate(`document.querySelector('video').dispatchEvent(new Event('loadedmetadata'))`);await status('ready');
       await emit({type:'room_event',action:'switch_video',sender:room.host_email,room:{...room,media_revision:2,stream_url:'/other-held.mp4',subtitle_path:'downloads/older.srt',subtitle_url:'/old-subtitle.vtt'}});
@@ -327,9 +349,9 @@ test('watch invitations, real sync UI states and downloader handoffs work in Chr
       await evaluate(`window.__preset({scope:'personal',path:'downloads/nested/selected.mp4'})`);
       holdPersonal=false;for(const pending of heldPersonal.splice(0))await fulfill(pending.requestId,pending.value);
       await waitFor(`document.querySelector('[data-testid="watch-create-source"]')?.value==='downloads/nested/selected.mp4'`);
-      assert.equal(await evaluate(`(()=>{const node=document.querySelector('[data-testid="watch-create-source"]');return node.tagName!=='SELECT'||node.selectedOptions[0]?.value===node.value})()`),true);
+      assert.equal(await evaluate(`(()=>{const node=document.querySelector('[data-testid="watch-create-source"]');return node.tagName==='INPUT'||node.getAttribute('role')==='combobox'&&node.textContent.trim()===node.value})()`),true);
       await evaluate(`document.querySelector('[data-watch-scope="public"]').click()`);
-      await waitFor(`document.querySelector('[data-testid="watch-create-source"] option[value="public.mp4"]')!==null`);
+      assert.ok((await choices('[data-testid="watch-create-source"]','public.mp4')).includes('public.mp4'));
       assert.equal(await evaluate(`document.querySelector('[data-testid="watch-create-source"]').value`),'');
       assert.equal(await evaluate(`document.querySelector('[data-testid="watch-create-source"]').value.includes('selected')`),false);
     });

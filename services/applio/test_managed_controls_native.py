@@ -14,7 +14,7 @@ bootstrap.install_download_tracking(Path("/workspace"))
 from assets.i18n.patch_gradio import patch
 
 patch()
-for name in ("sample_test-first.wav", "sample_test-second.wav"):
+for name in ("sample_test-first.wav", "sample_test-second.wav", "explicit-upload.wav"):
     with wave.open(str(Path("/workspace/audios") / name), "wb") as sample:
         sample.setparams((1, 2, 8000, 0, "NONE", "not compressed"))
         sample.writeframes(struct.pack("<h", 0) * 8000)
@@ -43,6 +43,9 @@ upload = component("audio", "Upload Audio")
 assert audio.value is None and len(audio.choices) >= 2
 assert output.value == ""
 assert model.value and "controls-fixture" in model.value
+assert upload.visible is False
+assert not any(any(tuple(trigger) == (upload._id, "upload") for trigger in dependency.targets)
+               for dependency in app.Applio.fns.values())
 audio.elem_id = "controls-audio"
 output.elem_id = "controls-output"
 model.elem_id = "controls-model"

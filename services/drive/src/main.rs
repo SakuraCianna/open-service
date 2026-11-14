@@ -1,5 +1,6 @@
 #[path = "../../../shared/i18n.rs"]
 mod i18n;
+mod import_directory;
 
 use axum::{
     body::Body,
@@ -2431,6 +2432,7 @@ fn drive_router(state: Arc<DriveState>) -> Router {
         .route("/api/drive/move", post(move_items))
         .route("/api/drive/copy", post(copy_to_personal_dir))
         .route("/api/drive/internal/commit", post(commit_staged_file))
+        .route("/api/drive/internal/commit-directory", post(import_directory::commit))
         .route("/api/drive/item", delete(delete_item))
         .route("/api/drive/upload/init", post(upload_init))
         .route(

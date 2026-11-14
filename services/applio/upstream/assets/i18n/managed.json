@@ -1,5 +1,11 @@
 {
   "Audio": "音频",
+  "Choose from Drive": "从网盘选择",
+  "Import from computer": "从电脑导入",
+  "No voice models yet": "暂无声音模型，请选择或导入",
+  "No index files yet": "暂无索引文件，可从网盘选择或导入",
+  "First model": "第一个模型",
+  "Second model": "第二个模型",
   "File {path} inferred successfully.": "音频 {path} 转换完成。",
   "Files from {path} inferred successfully.": "文件夹 {path} 中的音频转换完成。",
   "Text synthesized and converted successfully.": "语音合成与变声完成。",

@@ -2,6 +2,7 @@ import { tr, msg, apiMessage, displayMessage, useLocale } from "../../i18n";
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Download, FileAudio, GripVertical, LoaderCircle, Music2, Pause, Play, Scissors, Upload, Volume2 } from 'lucide-react';
 import type { ListFilesResponse } from '../../types';
+import { Select } from '../Select';
 
 type Notify = (type: 'ok' | 'err', text: string) => void;
 type Operation = 'trim_for_applio' | 'mix_vocal_inst' | 'convert' | 'normalize_audio';
@@ -233,10 +234,10 @@ export const AudioTools: React.FC<Props> = ({ notify, onUploadAudio, active = tr
     { id: 'convert', name: tr("audiotools.text_f719d9f54f"), icon: FileAudio }, { id: 'normalize_audio', name: tr("audiotools.text_252c450e64"), icon: Volume2 },
   ] as const;
   const picker = (slot: number) => <div className="flex min-w-0 flex-1 gap-2">
-    <select aria-label={slot === 0 ? tr("audiotools.text_be5627dc43") : tr("audiotools.text_43c08ce827")} className={field + ' min-w-0'} value={slot === 0 ? primary : secondary}
+    <Select aria-label={slot === 0 ? tr("audiotools.text_be5627dc43") : tr("audiotools.text_43c08ce827")} className={field + ' min-w-0'} value={slot === 0 ? primary : secondary}
       onChange={(event) => slot === 0 ? setPrimary(event.target.value) : setSecondary(event.target.value)}>
       <option value="">{tr("audiotools.text_e67bd363cf")}</option>{files.map((path) => <option value={path} key={path}>{nameOf(path)}</option>)}
-    </select>
+    </Select>
     <input ref={inputs[slot]} type="file" accept="audio/*,video/mp4,video/webm" className="hidden" onChange={(event) => { void upload(event.target.files?.[0], slot); event.target.value = ''; }} />
     <button type="button" className="inline-flex shrink-0 items-center gap-2 rounded-xl border border-[#DADCE0] px-3 text-xs hover:bg-[#F1F4F9] disabled:opacity-50"
       disabled={uploading !== null} onClick={() => inputs[slot].current?.click()} aria-label={slot === 0 ? tr("audiotools.text_2a3fab291a") : tr("audiotools.text_e3720f2d44")}>
@@ -296,8 +297,8 @@ export const AudioTools: React.FC<Props> = ({ notify, onUploadAudio, active = tr
         <p data-testid="audio-suggested-name" className="break-all font-mono-google text-xs text-[#444746]">{suggestedName}</p>
       </div>}
       <div className="flex flex-wrap items-center gap-3">
-        {operation === 'convert' && <select aria-label={tr("audiotools.text_17eb875115")} className="rounded-full border border-[#DADCE0] px-4 py-2.5 text-sm" value={format} onChange={(e) => setFormat(e.target.value)}>
-          {['mp3', 'wav', 'flac', 'aac', 'ogg'].map((value) => <option key={value} value={value}>{value.toUpperCase()}</option>)}</select>}
+        {operation === 'convert' && <Select aria-label={tr("audiotools.text_17eb875115")} className="rounded-full border border-[#DADCE0] px-4 py-2.5 text-sm" value={format} onChange={(e) => setFormat(e.target.value)}>
+          {['mp3', 'wav', 'flac', 'aac', 'ogg'].map((value) => <option key={value} value={value}>{value.toUpperCase()}</option>)}</Select>}
         <button type="button" data-testid="audio-save-file" onClick={() => void exportAudio()} disabled={running || !primary || uploading !== null || (mixing && !secondary)}
           className="inline-flex items-center gap-2 rounded-full bg-[#0B57D0] px-6 py-3 text-sm font-medium text-white hover:bg-[#0842A0] disabled:opacity-40">
           {running ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}

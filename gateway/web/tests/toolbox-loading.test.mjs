@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
-import { lstat, mkdir, mkdtemp, readFile, realpath, readdir, rm } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, realpath, readdir, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import path from 'node:path';
 import test from 'node:test';
@@ -61,7 +61,7 @@ test('production toolbox embeds recover and retain input between visits', { time
         if (state.frame === 'error') return json({ error: '工具连接中断，请重试' }, 502);
         if (state.frame === 'pending') { hold(); return; }
         response.writeHead(200, { 'Content-Type': 'text/html', 'Cache-Control': 'no-store' });
-        return response.end('<!doctype html><html lang="zh-CN"><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:16px;font:16px sans-serif}textarea{box-sizing:border-box;max-width:100%;width:100%;height:160px}</style><label>测试输入<textarea aria-label="测试输入"></textarea></label></html>');
+        return response.end('<!doctype html><html lang="zh-CN"><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:16px;font:16px sans-serif}textarea{box-sizing:border-box;max-width:100%;width:100%;height:160px}</style><label>测试输入<textarea aria-label="测试输入"></textarea></label><div style="height:2400px;background:linear-gradient(#f8fafd,#e8f0fe)">Long tool content</div><p id="tool-bottom">End of the embedded tool</p></html>');
       }
       if (pathname.startsWith('/api/')) return json({ error: 'No such isolated endpoint' }, 404);
       if (state.holdImage && /\/ImageTools-.*\.js$/.test(pathname)) await new Promise((resolve) => { state.heldChunk = resolve; response.on('close', resolve); });
@@ -130,6 +130,64 @@ test('production toolbox embeds recover and retain input between visits', { time
       await page.send('Emulation.setDeviceMetricsOverride', { width: 1360, height: 900, deviceScaleFactor: 1, mobile: false });
       await evaluate(`document.querySelector('#tab-data').focus(); document.querySelector('#tab-data').dispatchEvent(new KeyboardEvent('keydown',{key:'Home',bubbles:true}))`);
       assert.equal(await evaluate(`document.activeElement.id==='tab-convert' && document.querySelector('#tab-convert').getAttribute('aria-selected')==='true'`), true);
+    });
+    await t.test('embedded tools own their scroll while audio and image retain accessible panel scrolling', async () => {
+      await freshToolbox(); await readyFrame();
+      await evaluate(`window.__convertFrame=document.querySelector('#tool-convert iframe');${frameDocument()}.querySelector('textarea').value='conversion scroll draft'`);
+      await click('数据工具'); await readyFrame('data');
+      await evaluate(`window.__dataFrame=document.querySelector('#tool-data iframe');${frameDocument('data')}.querySelector('textarea').value='data scroll draft'`);
+      const reports = path.join(project, 'target/toolbox-scroll');
+      await mkdir(reports, { recursive: true }); assert.equal(await realpath(reports), reports);
+      const measurements = [];
+      const render = () => evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
+      const selectedTab = async tool => {
+        await evaluate(`document.querySelector('#tab-${tool}').click()`);
+        await waitFor(`document.querySelector('#tab-${tool}').getAttribute('aria-selected')==='true'`); await render();
+      };
+      const geometry = tool => evaluate(`(()=>{const main=document.querySelector('main');const frame=document.querySelector('#tool-${tool} iframe');const m=main.getBoundingClientRect(),r=frame.getBoundingClientRect();const doc=frame.contentDocument,scroll=doc.scrollingElement;return {mainHeight:main.clientHeight,mainScroll:main.scrollHeight,mainTop:main.scrollTop,mainY:m.top,mainBottom:m.bottom,frameTop:r.top,frameBottom:r.bottom,frameLeft:r.left,frameRight:r.right,frameHeight:r.height,innerHeight:frame.contentWindow.innerHeight,innerScroll:scroll.scrollHeight,innerTop:scroll.scrollTop,viewport:innerWidth,documentWidth:document.documentElement.scrollWidth,documentHeight:document.scrollingElement.scrollHeight,viewportHeight:innerHeight}})()`);
+      for (const [width, height] of [[1360, 900], [314, 844], [1360, 480], [314, 568]]) {
+        await page.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: width < 600 }); await render();
+        for (const locale of ['en', 'zh-CN']) {
+          await evaluate(`document.querySelector('button[lang="${locale}"]').click()`);
+          await waitFor(`document.documentElement.lang===${JSON.stringify(locale)}`); await render();
+          assert.equal(await evaluate(`window.__convertFrame===document.querySelector('#tool-convert iframe')&&window.__dataFrame===document.querySelector('#tool-data iframe')&&${frameDocument()}.querySelector('textarea').value==='conversion scroll draft'&&${frameDocument('data')}.querySelector('textarea').value==='data scroll draft'`), true, 'Language switches preserve both native documents and unsaved input');
+          for (const tool of ['convert', 'data']) {
+            await selectedTab(tool); await readyFrame(tool);
+            const before = await geometry(tool); measurements.push({ width, height, locale, tool, ...before });
+            assert.ok(before.mainScroll <= before.mainHeight + 1, `Only the embedded document may scroll: ${JSON.stringify(before)}`);
+            assert.ok(before.mainHeight > 0 && before.frameHeight > 0 && before.frameTop >= before.mainY - 1 && before.frameBottom <= before.mainBottom + 1, `Iframe must fit the available main height: ${JSON.stringify(before)}`);
+            assert.ok(before.frameLeft >= 0 && before.frameRight <= width && before.documentWidth <= width, 'The toolbox fits the viewport width');
+            assert.ok(before.documentHeight <= height + 1, 'The portal document does not add another page scrollbar');
+            assert.ok(before.innerScroll > before.innerHeight + 1000, 'The test iframe contains real overflowing content');
+            await evaluate(`document.querySelector('#tool-${tool} iframe').contentWindow.scrollTo(0,0)`); await render();
+            const point = await evaluate(`(()=>{const r=document.querySelector('#tool-${tool} iframe').getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2}})()`);
+            await page.send('Input.dispatchMouseEvent', { type: 'mouseWheel', deltaX: 0, deltaY: 350, ...point });
+            await waitFor(`${frameDocument(tool)}.scrollingElement.scrollTop>0`);
+            assert.equal(await evaluate(`document.querySelector('main').scrollTop`), 0, 'Wheel scrolling inside an iframe must not move the portal');
+            await evaluate(`document.querySelector('#tool-${tool} iframe').contentWindow.scrollTo(0,${frameDocument(tool)}.scrollingElement.scrollHeight)`); await render();
+            assert.equal(await evaluate(`(()=>{const frame=document.querySelector('#tool-${tool} iframe');const r=frame.contentDocument.querySelector('#tool-bottom').getBoundingClientRect();return r.top>=0&&r.bottom<=frame.contentWindow.innerHeight})()`), true, 'The last embedded control is reachable through the iframe scrollbar');
+            await evaluate(`document.querySelector('#tool-${tool} iframe').contentWindow.scrollTo(0,0)`); await render();
+          }
+          const screenshot = await page.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
+          await writeFile(path.join(reports, `${locale}-${width}-${height}.png`), Buffer.from(screenshot.data, 'base64'));
+        }
+      }
+      await evaluate(`document.querySelector('button[lang="zh-CN"]').click()`); await waitFor(`document.documentElement.lang==='zh-CN'`);
+      for (const [width, height] of [[1360, 480], [314, 568]]) {
+        await page.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: width < 600 });
+        for (const [tool, bottomSelector] of [['audio', '[data-testid="audio-save-file"]'], ['image', 'a[aria-disabled]']]) {
+          await selectedTab(tool); await waitFor(`document.querySelector('#tool-${tool} ${bottomSelector}')!==null`); await render();
+          const scroll = await evaluate(`(()=>{const panel=document.querySelector('#tool-${tool}'),main=document.querySelector('main');return {height:panel.clientHeight,total:panel.scrollHeight,overflow:getComputedStyle(panel).overflowY,mainHeight:main.clientHeight,mainScroll:main.scrollHeight}})()`);
+          assert.ok(scroll.total > scroll.height + 1 && ['auto', 'scroll'].includes(scroll.overflow), `${tool} retains a panel scrollbar for its full form: ${JSON.stringify(scroll)}`);
+          assert.ok(scroll.mainScroll <= scroll.mainHeight + 1, 'The audio/image panel does not reintroduce a main scrollbar');
+          await evaluate(`document.querySelector('#tool-${tool}').scrollTop=document.querySelector('#tool-${tool}').scrollHeight`); await render();
+          assert.equal(await evaluate(`(()=>{const panel=document.querySelector('#tool-${tool}'),button=document.querySelector('#tool-${tool} ${bottomSelector}');const m=panel.getBoundingClientRect(),r=button.getBoundingClientRect();return panel.scrollTop>0&&r.top>=m.top&&r.bottom<=m.bottom+1})()`), true, `${tool}'s final save/export control is reachable`);
+          measurements.push({ width, height, tool, ...scroll });
+          await evaluate(`document.querySelector('#tool-${tool}').scrollTop=0`);
+        }
+      }
+      await writeFile(path.join(reports, 'geometry.json'), JSON.stringify(measurements, null, 2));
+      await page.send('Emulation.setDeviceMetricsOverride', { width: 1360, height: 900, deviceScaleFactor: 1, mobile: false });
     });
     for (const health of ['headers', 'body']) await t.test(`${health} health timeout permits a manual retry`, async () => {
       state.health = health; await freshToolbox(); const timeOrigin = await evaluate('performance.timeOrigin');

@@ -2,6 +2,7 @@ import { tr, msg, displayMessage, useLocale } from "../../i18n";
 import React, { useEffect, useRef, useState } from 'react';
 import { ArrowDownToLine, ImagePlus, LoaderCircle, Lock, X } from 'lucide-react';
 import { formatBytes } from '../../utils/sha256';
+import { Select } from '../Select';
 
 interface Props { notify: (type: 'ok' | 'err', text: string) => void }
 interface ImageSource { file: File; url: string; width: number; height: number }
@@ -149,9 +150,9 @@ export const ImageTools: React.FC<Props> = ({ notify }) => {
       </label>}
       <div><h3 className="mb-3 text-sm font-medium">{tr('imagetools.targetResolution')}</h3>
         <div className="flex min-w-0 items-center gap-2">
-          <select data-testid="image-target-resolution" value={width} onChange={(e) => setWidth(Number(e.target.value))} aria-label={tr("imagetools.text_38b7ed608d")} className="min-w-0 flex-1 rounded-xl border border-[#DADCE0] bg-white px-3 py-2.5 font-mono-google text-sm">
+          <Select data-testid="image-target-resolution" value={width} onChange={(e) => setWidth(Number(e.target.value))} aria-label={tr("imagetools.text_38b7ed608d")} className="min-w-0 flex-1 rounded-xl border border-[#DADCE0] bg-white px-3 py-2.5 font-mono-google text-sm">
             <option value="0">{source ? resolution(0) : tr('imagetools.text_3453afe7a9')}</option>{[2560, 1920, 1280, 800].filter((value) => !source || value < source.width).map((value) => <option key={value} value={value}>{resolution(value)}</option>)}
-          </select>
+          </Select>
           <span role="img" aria-label={tr('imagetools.ratioLocked')} title={tr('imagetools.ratioLocked')} className="flex h-10 w-8 shrink-0 items-center justify-center text-[#747775]"><Lock aria-hidden="true" className="h-4 w-4" /></span>
         </div>
       </div>

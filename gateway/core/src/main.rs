@@ -2,6 +2,7 @@
 mod i18n;
 
 mod applio;
+mod applio_import;
 mod audio_preview;
 mod drive_activity;
 mod features;
@@ -2206,6 +2207,7 @@ async fn main() {
         .route("/api/toolbox/audio/preview", get(audio_preview::waveform))
         // Applio 原生应用、独占容器与模型共享
         .route("/api/applio/workspace", get(features::get_applio_workspace))
+        .route("/api/applio/import", post(applio_import::import))
         .route("/api/applio/runtime", post(applio::control_runtime))
         .route("/api/applio/models/download", post(model_library::download))
         .route("/api/applio/models/publish", post(model_library::publish))

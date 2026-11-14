@@ -17,6 +17,7 @@ from functools import wraps
 now_dir = os.getcwd()
 sys.path.append(now_dir)
 from rvc.lib.workspace import BATCH_CANCEL, checked_path, managed, workspace_paths
+from rvc.lib.audio_inputs import batch_audio_outputs
 
 import rvc.lib.zluda  # sets MIOPEN_FIND_MODE on AMD; must land before the first conv
 from rvc.infer.pipeline import Pipeline as VC
@@ -297,7 +298,7 @@ class VoiceConverter:
                     pid_file.write(str(pid))
             start_time = time.time()
             print(f"Converting audio batch '{audio_input_paths}'...")
-            audio_files = [
+            audio_files = batch_audio_outputs(audio_input_paths, audio_output_path, kwargs.get("export_format", "WAV")) if managed() else [
                 f
                 for f in os.listdir(audio_input_paths)
                 if f.lower().endswith(
@@ -327,9 +328,14 @@ class VoiceConverter:
                 if managed() and BATCH_CANCEL.is_set():
                     _toast("批量转换已停止。")
                     break
-                new_input = os.path.join(audio_input_paths, a)
-                new_output = os.path.splitext(a)[0] + "_output.wav"
-                new_output = os.path.join(audio_output_path, new_output)
+                if managed():
+                    new_input, new_output = a
+                    output_parent = checked_path(os.path.dirname(new_output), write=True)
+                    os.makedirs(output_parent, exist_ok=True)
+                else:
+                    new_input = os.path.join(audio_input_paths, a)
+                    new_output = os.path.splitext(a)[0] + "_output.wav"
+                    new_output = os.path.join(audio_output_path, new_output)
                 if os.path.exists(new_output):
                     skipped += 1
                 else:

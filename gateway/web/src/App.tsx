@@ -1,5 +1,6 @@
 import { tr, msg, apiMessage, displayMessage, getLocale, serviceText, useLocale } from "./i18n";
 import React, { lazy, useEffect, useRef, useState } from 'react';
+import { Select } from './components/Select';
 import {
   HardDrive,
   Users,
@@ -1296,9 +1297,9 @@ const PortalApp: React.FC<{ location: ReturnType<typeof readLocation> }> = ({ lo
         </aside>
 
         {/* 右侧独立滚动主内容区 */}
-        <main className="min-w-0 flex-1 h-full overflow-y-auto p-4 md:p-6">
+        <main className={`min-w-0 flex-1 h-full p-4 md:p-6 ${activeTab === 'toolbox' ? 'overflow-hidden' : 'overflow-y-auto'}`}>
           <LazyPanel key={activeTab}>
-          <div className={activeTab === 'applio' ? 'w-full' : 'max-w-[1360px] mx-auto'}>
+          <div className={activeTab === 'applio' ? 'w-full' : activeTab === 'toolbox' ? 'h-full min-h-0 max-w-[1360px] mx-auto' : 'max-w-[1360px] mx-auto'}>
             {/* ================================================================
                 TAB: 我的网盘
                ================================================================ */}
@@ -1717,7 +1718,9 @@ const PortalApp: React.FC<{ location: ReturnType<typeof readLocation> }> = ({ lo
                 pendingAudio={pendingUVRAudio?.ownerEmail === user.email ? pendingUVRAudio : null}
                 onAudioHandled={(requestId: string) => setPendingUVRAudio((current) => current?.requestId === requestId ? null : current)}
                 onQuickUpload={async (file, targetDir) => {
-                  if (!(await startOrResumeUploadTask(file, 'personal', targetDir))) throw new Error(msg("app.text_26dabf6b13"));
+                  const uploaded = await startOrResumeUploadTask(file, 'personal', targetDir);
+                  if (!uploaded) throw new Error(msg("app.text_26dabf6b13"));
+                  return uploaded;
                 }}
               />
             )}
@@ -2263,7 +2266,7 @@ const PortalApp: React.FC<{ location: ReturnType<typeof readLocation> }> = ({ lo
             <p className="text-xs text-[#444746]">{tr("app.text_e5f831510d")}</p>
             <div>
               <label className="block text-xs font-medium text-[#444746] mb-1.5">{tr("app.text_9c2a28e8f9")}</label>
-              <select
+              <Select aria-label={tr("app.text_9c2a28e8f9")}
                 value={shareDays}
                 onChange={(e) => setShareDays(Number(e.target.value))}
                 className="w-full px-3.5 py-2.5 rounded-xl border border-[#E1E3E1] text-sm"
@@ -2271,7 +2274,7 @@ const PortalApp: React.FC<{ location: ReturnType<typeof readLocation> }> = ({ lo
                 <option value={1}>{tr("app.text_30c21284df")}</option>
                 <option value={3}>{tr("app.text_0c3f03b977")}</option>
                 <option value={7}>{tr("app.text_38eefacbb3")}</option>
-              </select>
+              </Select>
             </div>
             <div className="flex justify-end gap-2">
               <button

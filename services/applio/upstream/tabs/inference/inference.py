@@ -12,9 +12,10 @@ import torch
 
 from assets.i18n.i18n import I18nAuto
 from assets.app_shell import step_header
+from assets.file_picker import picker_actions, picker_output
 from core import run_batch_infer_script, run_infer_script
 from rvc.lib.utils import format_title
-from rvc.lib.workspace import checked_path, list_audio_paths, workspace_paths
+from rvc.lib.workspace import checked_path, list_audio_paths, managed, workspace_paths
 from tabs.settings.sections.filter import get_filter_trigger, load_config_filter
 from tabs.settings.sections.restart import stop_infer
 
@@ -546,6 +547,8 @@ def update_filter_visibility(_):
 # Inference tab
 def inference_tab():
     trigger = get_filter_trigger()
+    model_options = path_choices(sorted(get_files("model"), key=extract_model_and_epoch))
+    index_options = path_choices(sorted(get_files("index")))
     with gr.Column(scale=0, min_width=0, elem_id="applio-conversion-top"):
         with gr.Column(scale=0, min_width=0, elem_classes="applio-card", elem_id="applio-voice-model"):
             step_header(1, "Voice Model", i18n, description="Select the voice model and index file used for conversion.")
@@ -553,23 +556,29 @@ def inference_tab():
                 with gr.Column(scale=1, min_width=240):
                     model_file = gr.Dropdown(
                         label=i18n("Voice Model"),
-                        info=i18n("Select the voice model to use for the conversion."),
-                        choices=path_choices(
-                            sorted(get_files("model"), key=extract_model_and_epoch)
-                        ),
+                        info=i18n("Select the voice model to use for the conversion." if model_options or not managed() else "No voice models yet"),
+                        choices=model_options,
                         value=default_weight,
                         interactive=True,
-                        allow_custom_value=True,
+                        allow_custom_value=not managed(),
                     )
                 with gr.Column(scale=1, min_width=240):
                     index_file = gr.Dropdown(
                         label=i18n("Index File"),
-                        info=i18n("Select the index file to use for the conversion."),
-                        choices=path_choices(sorted(get_files("index"))),
+                        info=i18n("Select the index file to use for the conversion." if index_options or not managed() else "No index files yet"),
+                        choices=index_options,
                         value=match_index(default_weight),
                         interactive=True,
-                        allow_custom_value=True,
+                        allow_custom_value=not managed(),
                     )
+            if managed():
+                with gr.Row():
+                    with gr.Column(scale=1, min_width=240):
+                        picker_actions("voice-model", model_file, i18n,
+                            choices=lambda: path_choices(sorted(get_files("model"), key=extract_model_and_epoch)),
+                            also=((index_file, lambda selected: gr.update(choices=path_choices(sorted(get_files("index"))), value=match_index(selected))),))
+                    with gr.Column(scale=1, min_width=240):
+                        picker_actions("index", index_file, i18n, choices=lambda: path_choices(sorted(get_files("index"))))
             filter_box_inf = gr.Textbox(
                 label=i18n("Filter"),
                 info=i18n("Path must contain:"),
@@ -614,7 +623,8 @@ def inference_tab():
                 with gr.Tab(i18n("Single"), id="single") as single_source:
                     with gr.Column():
                         upload_audio = gr.Audio(
-                            label=i18n("Upload Audio"), type="filepath", editable=False
+                            label=i18n("Upload Audio"), type="filepath", editable=False,
+                            visible=not managed(),
                         )
                         with gr.Row():
                             audio = gr.Dropdown(
@@ -623,25 +633,35 @@ def inference_tab():
                                 choices=path_choices(sorted(audio_paths)),
                                 value=None,
                                 interactive=True,
-                                allow_custom_value=True,
+                                allow_custom_value=not managed(),
                             )
+                        picker_actions("inference-audio", audio, i18n,
+                            choices=lambda: path_choices(sorted(list_audio_paths(audio_root_relative, sup_audioext))),
+                            also=((upload_audio, lambda selected: None),))
                 with gr.Tab(i18n("Batch"), id="batch") as batch_source:
                     with gr.Row():
                         with gr.Column():
-                            input_folder_batch = gr.Textbox(
-                                label=i18n("Input Folder"),
-                                info=i18n("Select the folder containing the audios to convert."),
-                                placeholder=i18n("Enter input path"),
-                                value=os.path.join(now_dir, "assets", "audios"),
-                                interactive=True,
-                            )
+                            if managed():
+                                input_folder_batch = gr.Dropdown(
+                                    label=i18n("Input Folder"), choices=[], value=None,
+                                    interactive=True,
+                                )
+                                picker_actions("batch-input", input_folder_batch, i18n)
+                            else:
+                                input_folder_batch = gr.Textbox(
+                                    label=i18n("Input Folder"),
+                                    info=i18n("Select the folder containing the audios to convert."),
+                                    placeholder=i18n("Enter input path"),
+                                    value=os.path.join(now_dir, "assets", "audios"),
+                                    interactive=True,
+                                )
                             output_folder_batch = gr.Textbox(
                                 label=i18n("Output Folder"),
                                 info=i18n(
                                     "Select the folder where the output audios will be saved."
                                 ),
                                 placeholder=i18n("Enter output path"),
-                                value=os.path.join(now_dir, "assets", "audios"),
+                                value=os.path.join(os.environ["APPLIO_WORKSPACE"], "outputs") if managed() else os.path.join(now_dir, "assets", "audios"),
                                 interactive=True,
                             )
 
@@ -909,6 +929,7 @@ def inference_tab():
                             value="",
                             interactive=True,
                         )
+                        picker_output("inference-audio", output_path, output_path_fn)
                         export_format = gr.Dropdown(
                             filterable=False,
                             label=i18n("Export Format"),
@@ -1441,16 +1462,17 @@ def inference_tab():
         inputs=[audio],
         outputs=[output_path],
     )
-    upload_audio.upload(
-        fn=save_to_wav2,
-        inputs=[upload_audio],
-        outputs=[audio, output_path],
-    )
-    upload_audio.stop_recording(
-        fn=save_to_wav,
-        inputs=[upload_audio],
-        outputs=[audio, output_path],
-    )
+    if not managed():
+        upload_audio.upload(
+            fn=save_to_wav2,
+            inputs=[upload_audio],
+            outputs=[audio, output_path],
+        )
+        upload_audio.stop_recording(
+            fn=save_to_wav,
+            inputs=[upload_audio],
+            outputs=[audio, output_path],
+        )
     clear_outputs_infer.click(
         fn=delete_outputs,
         inputs=[],
