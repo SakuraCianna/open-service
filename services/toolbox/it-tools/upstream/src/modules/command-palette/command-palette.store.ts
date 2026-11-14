@@ -8,7 +8,6 @@ import SunIcon from '~icons/mdi/white-balance-sunny';
 import GithubIcon from '~icons/mdi/github';
 import BugIcon from '~icons/mdi/bug-outline';
 import DiceIcon from '~icons/mdi/dice-5';
-import InfoIcon from '~icons/mdi/information-outline';
 import { useFlexSearch } from '@/composable/flexSearch';
 
 import { translate as t } from '@/plugins/i18n.plugin';
@@ -66,14 +65,6 @@ export const useCommandPaletteStore = (locale: string) =>
         category: t('tools.command-palette.store.texts.actions-0'),
         keywords: ['report', 'issue', 'bug', 'problem', 'error'],
         icon: BugIcon,
-      },
-      {
-        name: t('tools.pomodoro-timer.PomodoroApp.text.about'),
-        description: t('tools.command-palette.store.texts.learn-more-about-it-tools'),
-        to: '/about',
-        category: t('tools.command-palette.store.texts.pages'),
-        keywords: ['about', 'learn', 'more', 'info', 'information'],
-        icon: InfoIcon,
       },
     ];
 

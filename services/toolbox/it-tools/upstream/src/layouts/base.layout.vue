@@ -1,6 +1,7 @@
 <script lang="ts" setup>
 import { computed, ref, watch } from 'vue';
 import { RouterLink, useRoute, useRouter } from 'vue-router';
+import IconArrowLeft from '~icons/tabler/arrow-left';
 import { useToolStore } from '@/tools/tools.store';
 import FavoriteButton from '@/components/FavoriteButton.vue';
 import { runtimeConfig, loadRuntimeConfig } from '@/portal/runtime-config';
@@ -34,14 +35,12 @@ const groups = computed(() =>
     }))
     .filter((group) => group.components.length),
 );
-watch(
-  () => route.path,
-  () => {
-    search.value = '';
-    category.value = '';
-    favoritesOnly.value = false;
-  },
-);
+function resetCatalog() {
+  search.value = '';
+  category.value = '';
+  favoritesOnly.value = false;
+}
+watch(() => route.path, resetCatalog);
 async function retryTool() {
   updateRequired.value = false;
   if (failedRoute.value) {
@@ -62,14 +61,17 @@ function refreshApp() {
 <template>
   <div class="portal-tools">
     <nav class="tool-picker" :aria-label="t('portal.title')">
-      <RouterLink to="/" class="catalog-link" :aria-label="t('portal.allTools')">{{ t('portal.title') }}</RouterLink>
+      <RouterLink to="/" class="catalog-link" :data-test-id="route.meta.isTool ? 'back-to-tools' : 'catalog-home'"
+        :aria-label="t(route.meta.isTool ? 'portal.backToTools' : 'portal.allTools')" @click="resetCatalog">
+        <IconArrowLeft v-if="route.meta.isTool" aria-hidden="true" />
+        <span>{{ t(route.meta.isTool ? 'portal.backToTools' : 'portal.title') }}</span>
+      </RouterLink>
       <input v-model="search" type="search" :placeholder="t('portal.search')" :aria-label="t('portal.search')" autocomplete="off" />
       <select v-model="category" :aria-label="t('portal.category')">
         <option value="">{{ t('portal.allCategories') }}</option>
         <option v-for="group in store.toolsByCategory" :key="group.id" :value="group.id">{{ group.name }}</option>
       </select>
       <button type="button" :aria-pressed="favoritesOnly" @click="favoritesOnly = !favoritesOnly">{{ t('portal.favorites') }}</button>
-      <RouterLink to="/about" class="about-link">{{ t('portal.about') }}</RouterLink>
       <button v-if="standalone" type="button" :aria-label="t('portal.language')" @click="selectPortalLocale(locale === 'en' ? 'zh-CN' : 'en')">{{ locale === 'en' ? '中文' : 'EN' }}</button>
     </nav>
     <div v-if="runtimeConfig.failures.length" class="load-notice" role="status">

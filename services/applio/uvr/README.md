@@ -1,25 +1,11 @@
 # UVR 依赖环境
 
-UVR 使用 `/app/.venv-uvr/bin/python`，通过镜像内明确的 `.pth` 继承 `/app/.venv` 的只读 RVC 包；新依赖安装在 UVR 自己的 site-packages。Torch 2.11.0+cu128、Torchaudio、Torchvision、NumPy、SciPy 和 CPU ONNX Runtime 保留已验证版本，不安装额外的 GPU ORT。UVR 的 `onnx-weekly` 模块只存在于该 overlay，RVC 的 `onnx==1.23.1` 保持原样。
+UVR 使用 `/app/.venv-uvr/bin/python`，通过镜像内明确的 `.pth` 引用 `/app/.venv` 中只读的 RVC 包；新增依赖仅进入自己的 site-packages。Torch 2.11.0+cu128、Torchaudio、Torchvision、NumPy、SciPy 和 CPU ONNX Runtime 保持基础环境版本，不另装 GPU ORT。`onnx-weekly` 只在 UVR overlay 可见，RVC 的 `onnx==1.23.1` 不变。
 
-`audio-separator==0.48.0` 及新增依赖由 `requirements.lock`、`requirements.build.lock` 和 `artifacts.lock.json` 固定版本、官方 PyPI SHA-256、原始下载地址及大小。本次 11 个运行依赖加 1 个构建包合计 18,103,318 B，约 17.3 MiB。`diffq` 由锁定 Cython 编译；构建不启用未锁定的隔离依赖下载。各包许可证保留在其发行元数据中；分离引擎主包为 MIT，`diffq` 自身为 CC-BY-NC-4.0。
+`audio-separator==0.48.0` 及新增依赖由 `requirements.lock`、`requirements.build.lock` 和 `artifacts.lock.json` 固定版本、官方 PyPI 下载地址、大小与 SHA-256。`diffq` 使用锁定 Cython 构建，不启用未锁定的隔离依赖下载。分离引擎主包采用 MIT；`diffq` 采用 CC-BY-NC-4.0，其余包许可证随发行元数据保留。模型的来源与许可证另见 [模型清单](../uvr_models.json)。
 
-已有项目镜像时增加或更新 UVR 依赖：
+完整 Applio Dockerfile 与 `Dockerfile.uvr` 共用这里的安装逻辑；后者只构建依赖层，普通源码随后由 `Dockerfile.adapt` 复制。快速入口检查安装输入 fingerprint，缺失环境或依赖输入变化时必须先重建依赖。模型清单不属于安装 fingerprint，模型仍独立检查大小与 SHA-256。
 
-```powershell
-docker build --resource memory=3g --resource cpu-quota=200000 -f services/applio/Dockerfile.uvr -t open-service-applio-uvr-deps:local .
-```
+`UVR_WHEEL_MIRROR` 可选择 PyPI 文件镜像，失败时回退到锁定的官方地址，两种来源使用同一哈希。BuildKit 下载/编译缓存不作为用户工作区；运行时输出、HOME、临时目录和缓存留在个人工作区。
 
-该入口只建立依赖层，不覆盖正式 `open-service-applio:3.7.1`。再以该依赖镜像构建当前应用源码：
-
-```powershell
-docker build --build-arg APPLIO_BASE_IMAGE=open-service-applio-uvr-deps:local -f services/applio/Dockerfile.adapt -t open-service-applio-uvr-candidate:local .
-```
-
-完整 `services/applio/Dockerfile` 使用同一套安装逻辑，支持从源码和基础工具链重新构建。源码快速入口会核对原 App 的 requirements 和 UVR 安装输入 fingerprint；缺失 UVR 或依赖清单、安装代码变化时明确拒绝，必须先执行依赖构建。模型清单不包含在依赖 fingerprint 中，模型文件仍由固定清单与 SHA-256 校验。
-
-Dockerfile 的 `UVR_WHEEL_MIRROR` 默认中科大 PyPI 文件镜像，失败时回退到清单中的官方 PyPI URL；两种来源均使用同一官方文件哈希。BuildKit wheel/cache 仅用于下载与编译依赖，不作为用户工作区。
-
-已完成的依赖检查：固定 99a179 基础镜像上的 RVC 包清单安装前后完全相同；两解释器 `pip check` 通过；隔离解释器可离线导入 Separator、BSRoformer 并运行 samplerate。构建环境不附带 GPU，因此 CUDA 硬件可用性与模型分离需由后续实际 GPU 流程验证，不能以导入成功代替。
-
-`test_environment.py` 用于本地依赖镜像的只读、无网络 smoke，测试目录需绑定到 `/checks`。输出、HOME、临时目录及缓存均放在该项目测试挂载内，检查包隔离和依赖变化拒绝。
+`verify.py` 检查依赖导入与版本，`test_environment.py` 使用无网络、只读镜像及单独 `/checks` 测试挂载，检查两个解释器的包隔离、`pip check` 和依赖变化拒绝。导入成功不能替代 CUDA 分离验收。构建与更新步骤见 [运维](../../../docs/OPERATIONS.md)，全部测试入口及 GPU 验证边界见 [测试](../../../docs/TESTING.md)。

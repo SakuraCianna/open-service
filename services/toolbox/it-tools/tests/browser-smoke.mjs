@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createServer, request } from 'node:http';
 import { once } from 'node:events';
-import { mkdtemp, writeFile, mkdir } from 'node:fs/promises';
+import { mkdtemp, writeFile, mkdir, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { createHmac, verify, generateKeyPairSync } from 'node:crypto';
 import { gunzipSync } from 'node:zlib';
 
@@ -13,8 +13,14 @@ const prefix = '/toolbox/data/';
 const reportDir = process.env.REPORT_DIR || '/reports';
 const results = [];
 const compression = {};
+const navigation = [];
 let hangConfig = true;
 const proxy = createServer((req, res) => {
+  if (req.url === '/__navigation-host') {
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Embedded tools</title></head><body style="margin:0"><iframe id="navigation-frame" title="Data tools" src="${prefix}" style="display:block;width:100%;height:100vh;border:0"></iframe></body></html>`);
+    return;
+  }
   if (hangConfig && /\/(tools-filter|tools-settings|external-tools)\.json$/.test(req.url)) return;
   const forwarded = request(new URL(req.url, upstream), { method: req.method, headers: { ...req.headers, host: new URL(upstream).host } }, response => {
     res.writeHead(response.statusCode, response.headers);
@@ -27,7 +33,7 @@ proxy.listen(0, '127.0.0.1');
 await once(proxy, 'listening');
 const origin = `http://127.0.0.1:${proxy.address().port}`;
 const profile = await mkdtemp(join(tmpdir(), 'it-tools-chromium-'));
-const browser = spawn('/usr/bin/chromium', ['--headless=new', '--no-sandbox', '--disable-dev-shm-usage', '--no-first-run', '--disable-background-networking', '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
+const browser = spawn(process.env.CHROME_PATH || '/usr/bin/chromium', ['--headless=new', '--no-sandbox', '--disable-dev-shm-usage', '--no-first-run', '--disable-background-networking', '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
 let stderr = '';
 const browserEndpoint = await new Promise((resolve, reject) => {
   const timer = setTimeout(() => reject(new Error('Chromium startup timed out')), 15000);
@@ -124,6 +130,7 @@ const jsonInput = '[data-test-id="json-input"]';
 const tokenInput = '[data-test-id="jwt-token"]';
 const verificationKey = '[data-test-id="jwt-verification-key"]';
 await Promise.all(['Page.enable', 'Runtime.enable', 'Network.enable'].map(method => send(method)));
+await send('Page.addScriptToEvaluateOnNewDocument', { source: `try {if(!localStorage.getItem('open-service:locale')){localStorage.setItem('open-service:locale','zh-CN');document.cookie='os_locale=zh-CN; Path=/';}}catch{}` });
 await send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] });
 await send('Emulation.setDeviceMetricsOverride', { width: 1360, height: 950, deviceScaleFactor: 1, mobile: false });
 try {
@@ -303,6 +310,67 @@ try {
     const screenshot = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
     await writeFile(join(reportDir, 'mobile-json.png'), Buffer.from(screenshot.data, 'base64'));
   });
+  await check('tool navigation returns to the catalog in place and legacy About links redirect home', async () => {
+    const render = () => evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+    const key = async (value, code, virtual, modifiers = 0) => {
+      for (const type of ['keyDown', 'keyUp']) await send('Input.dispatchKeyEvent', { type, key: value, code, windowsVirtualKeyCode: virtual, nativeVirtualKeyCode: virtual, modifiers });
+    };
+    for (const framed of [false, true]) for (const locale of ['zh-CN', 'en']) for (const width of [1360, 314]) {
+      const documentScope = framed ? "document.querySelector('#navigation-frame').contentDocument" : 'document';
+      const windowScope = framed ? "document.querySelector('#navigation-frame').contentWindow" : 'window';
+      const query = selector => `${documentScope}.querySelector(${JSON.stringify(selector)})`;
+      const locationIs = path => `${windowScope}.location.pathname === ${JSON.stringify(prefix + path)}`;
+      const catalogReady = `${locationIs('')} && ${documentScope}.querySelectorAll('.tool-tile').length === 19`;
+      const mouseClick = async selector => {
+        const point = await evaluate(`(() => {const doc=${documentScope};const element=doc.querySelector(${JSON.stringify(selector)});if(!element)throw Error('Missing navigation control');element.scrollIntoView({block:'center'});const rect=element.getBoundingClientRect();const frame=${framed ? "document.querySelector('#navigation-frame').getBoundingClientRect()" : '{left:0,top:0}'};return {x:rect.left+frame.left+rect.width/2,y:rect.top+frame.top+rect.height/2}})()`);
+        for (const type of ['mousePressed', 'mouseReleased']) await send('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount: 1 });
+      };
+      await evaluate(`localStorage.setItem('open-service:locale', ${JSON.stringify(locale)}); document.cookie='os_locale=${locale}; Path=/';`);
+      await send('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
+      await send('Page.navigate', { url: origin + (framed ? '/__navigation-host' : prefix) });
+      await waitFor(`${framed ? "!!document.querySelector('#navigation-frame')?.contentDocument?.querySelector('.tool-tile') && " : ''}${catalogReady} && ${documentScope}.documentElement.lang === ${JSON.stringify(locale)}`);
+      await render();
+      const timeOrigin = await evaluate(`${windowScope}.performance.timeOrigin`);
+      assert.equal(await evaluate(`${query('[data-test-id="catalog-home"]')}.textContent.trim()`), locale === 'en' ? 'Data tools' : '数据工具');
+      assert.equal(await evaluate(`${documentScope}.querySelectorAll('a[href$="/about"], .about-link, .tool-about').length`), 0);
+      await mouseClick(`.tool-tile a[href="${prefix}csv-to-json"]`);
+      await waitFor(`${locationIs('csv-to-json')} && !!${query('.tool-content textarea')}`);
+      await render();
+      const returnControl = '[data-test-id="back-to-tools"]';
+      assert.equal(await evaluate(`${query(returnControl)}.textContent.trim()`), locale === 'en' ? 'Back to tools' : '返回工具列表');
+      assert.equal(await evaluate(`${query(returnControl)}.getAttribute('href')`), prefix);
+      assert.equal(await evaluate(`${query(returnControl)}.getAttribute('target')`), null);
+      const dimensions = await evaluate(`(() => {const doc=${documentScope};const win=${windowScope};const rect=doc.querySelector(${JSON.stringify(returnControl)}).getBoundingClientRect();return {width:win.innerWidth,scroll:doc.documentElement.scrollWidth,left:rect.left,right:rect.right,top:rect.top,bottom:rect.bottom,height:win.innerHeight}})()`);
+      assert.equal(dimensions.width, width, 'The embedded document must use the actual tested viewport width');
+      assert.ok(dimensions.scroll <= dimensions.width && dimensions.left >= 0 && dimensions.right <= dimensions.width && dimensions.top >= 0 && dimensions.bottom <= dimensions.height, JSON.stringify(dimensions));
+      const screenshot = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
+      await writeFile(join(reportDir, `navigation-${framed ? 'iframe' : 'standalone'}-${locale}-${width}.png`), Buffer.from(screenshot.data, 'base64'));
+      await mouseClick(returnControl); await waitFor(catalogReady);
+      assert.equal(await evaluate(`${windowScope}.performance.timeOrigin`), timeOrigin, 'Catalog return must not reload the application');
+      await evaluate(`${windowScope}.history.back()`);
+      await waitFor(`${locationIs('csv-to-json')} && !!${query(returnControl)}`);
+      await evaluate(`${windowScope}.history.forward()`); await waitFor(catalogReady);
+      await mouseClick(`.tool-tile a[href="${prefix}hash-text"]`);
+      await waitFor(`${locationIs('hash-text')} && !!${query('.tool-content textarea')}`);
+      await evaluate(`${query(returnControl)}.focus()`);
+      await key('Tab', 'Tab', 9); await key('Tab', 'Tab', 9, 8);
+      assert.equal(await evaluate(`${documentScope}.activeElement === ${query(returnControl)}`), true, 'Return link participates in keyboard navigation');
+      await key('Enter', 'Enter', 13); await waitFor(catalogReady);
+      await evaluate(`${query('.tool-picker input')}.value='JWT'; ${query('.tool-picker input')}.dispatchEvent(new Event('input',{bubbles:true}))`);
+      await waitFor(`${documentScope}.querySelectorAll('.tool-tile').length === 2`);
+      await evaluate(`${query('[data-test-id="catalog-home"]')}.focus()`);
+      await key('Enter', 'Enter', 13); await waitFor(catalogReady);
+      const beforeLegacyNavigation = await evaluate(`${windowScope}.performance.timeOrigin`);
+      await evaluate(`${windowScope}.location.assign(${JSON.stringify(prefix + 'about?legacy=1#old')})`);
+      await waitFor(`${catalogReady} && ${windowScope}.performance.timeOrigin !== ${beforeLegacyNavigation}`);
+      assert.equal(await evaluate(`${windowScope}.location.search + ${windowScope}.location.hash`), '');
+      assert.equal(await evaluate(`${documentScope}.querySelectorAll('a[href$="/about"], .about-link, .tool-about').length`), 0);
+      navigation.push({ framed, locale, width, ...dimensions, mouseReturn: true, keyboardReturn: true, history: true, legacyRedirect: true });
+    }
+    const license = await fetch(`${upstream}${prefix}LICENSE.txt`);
+    assert.equal(license.status, 200, 'Removing About must preserve the shipped license');
+    assert.match(await license.text(), /GNU GENERAL PUBLIC LICENSE/);
+  });
   await check('no analytics, public schema catalog, runtime CDN or service worker', async () => {
     assert.deepEqual(blockedRequests, []);
     const external = requests.filter(url => /^https?:/.test(url) && !url.startsWith(origin));
@@ -310,7 +378,7 @@ try {
     assert.equal(await evaluate(`navigator.serviceWorker.getRegistrations().then(items => items.length)`), 0);
     assert.deepEqual(exceptions, []);
   });
-  await writeFile(join(reportDir, 'report.json'), JSON.stringify({ upstream, passed: true, results, compression, localRequests: requests.length, externalRequests: blockedRequests }, null, 2));
+  await writeFile(join(reportDir, 'report.json'), JSON.stringify({ upstream, passed: true, results, compression, navigation, localRequests: requests.length, externalRequests: blockedRequests }, null, 2));
   console.log(`Browser checks passed: ${results.length}`);
 } catch (error) {
   await mkdir(reportDir, { recursive: true });
@@ -323,6 +391,11 @@ try {
 } finally {
   socket.close();
   browser.kill('SIGTERM');
+  if (browser.exitCode === null) await Promise.race([once(browser, 'exit'), new Promise(resolve => setTimeout(resolve, 5000))]);
+  if (browser.exitCode === null) browser.kill('SIGKILL');
   proxy.closeAllConnections();
   proxy.close();
+  const resolvedProfile = await realpath(profile);
+  assert.equal(dirname(resolvedProfile), await realpath(tmpdir()));
+  await rm(resolvedProfile, { recursive: true, force: true });
 }

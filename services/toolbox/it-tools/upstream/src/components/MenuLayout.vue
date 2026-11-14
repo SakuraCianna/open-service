@@ -45,8 +45,7 @@ watchEffect(() => {
   document.body.style.overflow = isDrawerOpen.value ? 'hidden' : '';
 });
 
-// Close the menu when navigating (tool links, the about button, ...) so the
-// destination page is visible.
+// Close the menu after navigation so the destination page is visible.
 const route = useRoute();
 watch(
   () => route.path,
