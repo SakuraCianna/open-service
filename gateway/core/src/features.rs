@@ -24,6 +24,8 @@ use crate::{err_resp, now_unix, AppState, CHARSET_DIGITS_UPPER};
 mod media_proxy;
 #[path = "download_modes.rs"]
 mod download_modes;
+#[path = "download_jobs.rs"]
+mod download_jobs;
 #[path = "watch_subtitles.rs"]
 mod watch_subtitles;
 pub use watch_subtitles::{list_watch_subtitles, select_watch_subtitle, stream_watch_subtitle};
@@ -729,7 +731,16 @@ pub struct DownloadExtractTask {
     pub url: String,
     pub format_mode: String, // audio_original | wav_applio | mp3_{128,192,256,320}k | flac | mp4_best
     pub target_folder: String,
-    pub status: String, // "running" | "completed" | "error"
+    pub status: String, // queued | running | cancelling | cancelled | completed | error
+    pub phase: String,
+    pub progress_percent: Option<f64>,
+    pub downloaded_bytes: u64,
+    pub total_bytes: Option<u64>,
+    pub speed_bytes_per_sec: Option<f64>,
+    pub eta_seconds: Option<f64>,
+    pub cancellable: bool,
+    #[serde(skip)]
+    control: Arc<download_jobs::DownloadControl>,
     pub progress_msg: String,
     pub progress_code: String,
     pub progress_params: serde_json::Value,
@@ -743,7 +754,14 @@ impl DownloadExtractTask {
     fn localized(mut self) -> Self {
         let (code, params) = match self.status.as_str() {
             "queued" => ("download.queued".to_string(), serde_json::json!({})),
-            "running" => ("download.processing".to_string(), serde_json::json!({})),
+            "running" => (match self.phase.as_str() {
+                "resolving" => "download.resolving",
+                "downloading" => "download.downloading",
+                "saving" => "download.saving",
+                _ => "download.converting",
+            }.to_string(), serde_json::json!({})),
+            "cancelling" => ("download.cancelling".to_string(), serde_json::json!({})),
+            "cancelled" => ("download.cancelled".to_string(), serde_json::json!({})),
             "completed" => ("download.saved".to_string(), serde_json::json!({"path":self.output_file})),
             _ => {
                 let (code, params) = crate::i18n::describe(&self.progress_msg);
@@ -764,6 +782,83 @@ impl DownloadExtractTask {
 mod download_i18n_tests {
     use super::*;
 
+    fn pending_task(email: &str) -> DownloadExtractTask {
+        DownloadExtractTask {
+            id:crate::generate_session_token(), user_email:email.into(), url:"https://example.test/audio".into(),
+            format_mode:"audio_original".into(), target_folder:"downloads".into(), status:"queued".into(), phase:"queued".into(),
+            progress_percent:None, downloaded_bytes:0, total_bytes:None, speed_bytes_per_sec:None, eta_seconds:None,
+            cancellable:true, control:download_jobs::DownloadControl::new(), progress_msg:String::new(),
+            progress_code:String::new(), progress_params:serde_json::json!({}), detail:None, output_file:None, created_at:1,
+        }
+    }
+
+    async fn friend_headers(state: &AppState) -> HeaderMap {
+        let email = format!("download-{}@example.test",crate::generate_session_token());
+        let id = sqlx::query("INSERT INTO users(email,storage_dir,password_hash,role,quota_gb,is_active,created_at) VALUES(?,?,'unused','user',1,1,?)")
+            .bind(&email).bind(crate::sanitize_email_to_dir(&email)).bind(now_unix()).execute(&state.db).await.unwrap().last_insert_rowid();
+        let token = crate::generate_session_token();
+        sqlx::query("INSERT INTO sessions(token_hash,user_id,email,role,created_at,expires_at,last_seen_at) VALUES(?,?,?,'user',?,?,?)")
+            .bind(crate::hash_token(&token)).bind(id).bind(email).bind(now_unix()).bind(now_unix()+600).bind(now_unix()).execute(&state.db).await.unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert("authorization",format!("Bearer {token}").parse().unwrap());
+        headers
+    }
+
+    #[tokio::test]
+    async fn cancellation_authentication_service_disable_and_saving_are_exclusive() {
+        let state = crate::tests::test_state().await;
+        let owner_headers = friend_headers(&state).await;
+        let foreign_headers = friend_headers(&state).await;
+        let admin_headers = crate::tests::authenticated_headers(&state).await;
+        let owner = state.authenticate(&owner_headers).await.unwrap();
+        let saving = pending_task(&owner.email);
+        let run = download_jobs::TaskRun::new(state.extract_tasks.clone(), &saving);
+        state.extract_tasks.insert(saving.id.clone(),saving.clone());
+        run.phase("saving").unwrap();
+        assert_eq!(cancel_extract_task(State(state.clone()),owner_headers.clone(),AxumPath(saving.id.clone())).await.err().unwrap().status(),StatusCode::CONFLICT);
+        assert!(!run.control.is_cancelled());
+        assert!(!state.extract_tasks.get(&saving.id).unwrap().cancellable);
+
+        let task = pending_task(&owner.email);
+        let run = download_jobs::TaskRun::new(state.extract_tasks.clone(),&task);
+        state.extract_tasks.insert(task.id.clone(),task.clone());
+        assert_eq!(cancel_extract_task(State(state.clone()),HeaderMap::new(),AxumPath(task.id.clone())).await.err().unwrap().status(),StatusCode::UNAUTHORIZED);
+        assert_eq!(cancel_extract_task(State(state.clone()),foreign_headers,AxumPath(task.id.clone())).await.err().unwrap().status(),StatusCode::NOT_FOUND);
+        sqlx::query("UPDATE managed_services SET enabled=0 WHERE service_id='downloader'").execute(&state.db).await.unwrap();
+        assert!(state.require_service(&owner_headers,"downloader").await.is_err());
+        let cancelled = cancel_extract_task(State(state.clone()),owner_headers.clone(),AxumPath(task.id.clone())).await.unwrap().0;
+        assert_eq!(cancelled.status,"cancelling");
+        assert!(!cancelled.cancellable && run.control.is_cancelled());
+        assert!(run.phase("saving").is_err());
+        assert!(serde_json::to_value(&cancelled).unwrap().get("control").is_none());
+        state.extract_tasks.get_mut(&task.id).unwrap().status = "cancelled".into();
+        assert_eq!(cancel_extract_task(State(state.clone()),owner_headers.clone(),AxumPath(task.id.clone())).await.unwrap().0.status,"cancelled");
+        let another = pending_task(&owner.email);
+        state.extract_tasks.insert(another.id.clone(),another.clone());
+        assert_eq!(cancel_extract_task(State(state.clone()),admin_headers.clone(),AxumPath(another.id.clone())).await.unwrap().0.status,"cancelling");
+        for status in ["completed","error"] {
+            let mut task = pending_task(&owner.email); task.status=status.into(); task.cancellable=false;
+            state.extract_tasks.insert(task.id.clone(),task.clone());
+            assert_eq!(cancel_extract_task(State(state.clone()),admin_headers.clone(),AxumPath(task.id.clone())).await.err().unwrap().status(),StatusCode::CONFLICT);
+        }
+        tokio::fs::remove_dir_all(&state.storage_root).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn active_download_phases_and_cancellation_translate_without_resetting_progress() {
+        for (status,phase,code) in [("running","resolving","download.resolving"),("running","downloading","download.downloading"),
+            ("running","processing","download.converting"),("running","saving","download.saving"),
+            ("cancelling","cancelling","download.cancelling"),("cancelled","cancelled","download.cancelled")] {
+            let mut task = pending_task("owner@example.test"); task.status=status.into(); task.phase=phase.into();
+            task.downloaded_bytes=100; task.total_bytes=Some(400); task.progress_percent=Some(25.0);
+            let en=crate::i18n::scope(crate::i18n::Locale::En,async {task.clone().localized()}).await;
+            let zh=crate::i18n::scope(crate::i18n::Locale::ZhCn,async {task.clone().localized()}).await;
+            assert_eq!(en.progress_code,code); assert_eq!(zh.progress_code,code);
+            assert_ne!(en.progress_msg,zh.progress_msg);
+            assert_eq!(en.downloaded_bytes,100); assert_eq!(en.progress_percent,Some(25.0));
+        }
+    }
+
     #[tokio::test]
     async fn completed_and_failed_tasks_can_change_language_without_changing_results() {
         let task = DownloadExtractTask {
@@ -771,6 +866,8 @@ mod download_i18n_tests {
             format_mode:"wav_applio".into(), target_folder:"applio/audios".into(), status:"completed".into(),
             progress_msg:"已保存至 applio/audios/歌曲(1).wav".into(), progress_code:String::new(), progress_params:serde_json::json!({}),
             detail:None, output_file:Some("applio/audios/歌曲(1).wav".into()), created_at:1,
+            phase:"completed".into(), progress_percent:Some(100.0), downloaded_bytes:42, total_bytes:Some(42),
+            speed_bytes_per_sec:None, eta_seconds:None, cancellable:false, control:download_jobs::DownloadControl::new(),
         };
         let en = crate::i18n::scope(crate::i18n::Locale::En, async { task.clone().localized() }).await;
         let zh = crate::i18n::scope(crate::i18n::Locale::ZhCn, async { task.clone().localized() }).await;
@@ -808,6 +905,26 @@ pub async fn list_extract_tasks(
         .collect();
     list.sort_by(|a, b| b.created_at.cmp(&a.created_at));
     Ok(Json(list))
+}
+
+pub async fn cancel_extract_task(
+    State(state): State<Arc<AppState>>, headers: HeaderMap, AxumPath(id): AxumPath<String>,
+) -> Result<Json<DownloadExtractTask>, Response> {
+    let user = state.authenticate(&headers).await?;
+    let mut task = state.extract_tasks.get_mut(&id)
+        .filter(|task| task.user_email == user.email || user.role == "admin")
+        .ok_or_else(|| crate::i18n::error_code(StatusCode::NOT_FOUND, "download.task_missing", serde_json::json!({})))?;
+    if matches!(task.status.as_str(), "cancelled" | "cancelling") { return Ok(Json(task.clone().localized())); }
+    if !task.cancellable || !matches!(task.status.as_str(), "queued" | "running") {
+        return Err(crate::i18n::error_code(StatusCode::CONFLICT, "download.cannot_cancel", serde_json::json!({})));
+    }
+    task.status = "cancelling".into();
+    task.phase = "cancelling".into();
+    task.cancellable = false;
+    task.speed_bytes_per_sec = None;
+    task.eta_seconds = None;
+    task.control.cancel();
+    Ok(Json(task.clone().localized()))
 }
 
 fn download_slots() -> Arc<tokio::sync::Semaphore> {
@@ -871,17 +988,23 @@ async fn verify_media(path: &Path, require_video: bool) -> Result<(), String> {
     Ok(())
 }
 
-async fn source_audio_codec(path: &Path) -> Result<String, String> {
-    let output = tokio::time::timeout(std::time::Duration::from_secs(30),
-        local_media_command("ffprobe").args(["-v", "error", "-select_streams", "a:0", "-show_entries", "stream=codec_name", "-of", "json"])
-            .arg(path).output()).await
-        .map_err(|_| "媒体校验超时".to_string())?
-        .map_err(|_| "未检测到 ffprobe，无法校验媒体文件".to_string())?;
+async fn download_media_probe(run: &download_jobs::TaskRun, path: &Path, require_video: bool) -> Result<serde_json::Value, String> {
+    let mut command = local_media_command("ffprobe");
+    command.args(["-v", "error", "-show_entries", "stream=codec_type,codec_name", "-of", "json"]).arg(path);
+    let output = download_jobs::run_process(&mut command, run, std::time::Duration::from_secs(30), false).await
+        .map_err(|error| match error {
+            download_jobs::ProcessError::Cancelled => download_jobs::CANCELLED.to_string(),
+            download_jobs::ProcessError::TimedOut => "媒体校验超时".into(),
+            download_jobs::ProcessError::TerminationFailed => "无法清理媒体输入临时文件".into(),
+            download_jobs::ProcessError::Io(_) => "未检测到 ffprobe，无法校验媒体文件".into(),
+        })?;
     let data: serde_json::Value = serde_json::from_slice(&output.stdout)
         .map_err(|_| "下载内容不是有效音视频文件".to_string())?;
     if !output.status.success() { return Err("媒体文件无效或不包含所需音视频轨道".to_string()); }
-    data.pointer("/streams/0/codec_name").and_then(|value| value.as_str()).filter(|codec| !codec.is_empty())
-        .map(str::to_owned).ok_or_else(|| "媒体文件无效或不包含所需音视频轨道".to_string())
+    let valid = data.get("streams").and_then(|streams| streams.as_array()).is_some_and(|streams|
+        streams.iter().any(|stream| stream["codec_type"] == if require_video {"video"} else {"audio"}));
+    if !valid { return Err("媒体文件无效或不包含所需音视频轨道".into()); }
+    Ok(data)
 }
 
 fn safe_media_filename(stem: &str, extension: &str) -> String {
@@ -898,6 +1021,8 @@ fn safe_media_filename(stem: &str, extension: &str) -> String {
     )
 }
 
+enum ExtractFailure { Cancelled, Failed(String), CleanupFailed }
+
 async fn execute_extract(
     state: &AppState,
     user: &crate::SessionUser,
@@ -905,16 +1030,18 @@ async fn execute_extract(
     url: &str,
     mode: &str,
     target_folder: &str,
-) -> Result<crate::storage::CommittedFile, String> {
-    if !download_modes::supported(mode) { return Err("不支持的媒体格式".to_string()); }
+    run: &download_jobs::TaskRun,
+) -> Result<crate::storage::CommittedFile, ExtractFailure> {
+    if !download_modes::supported(mode) { return Err(ExtractFailure::Failed("不支持的媒体格式".to_string())); }
     let (job_id, job_dir) = match crate::storage::create_job_dir(&state.storage_root).await {
         Ok(job) => job,
-        Err(response) => return Err(response_message(response).await),
+        Err(response) => return Err(ExtractFailure::Failed(response_message(response).await)),
     };
     let result = async {
+        run.phase("resolving")?;
         let proxy = media_proxy::MediaProxy::start().await.map_err(|_| "无法启动媒体出网代理".to_string())?;
         let user_root = state.storage_root.join("users").join(&user.storage_dir);
-        let used = crate::compute_dir_size(&user_root).await;
+        let used = run.wait(crate::compute_dir_size(&user_root)).await?;
         let budget = (user.quota_gb.max(0) as u64).saturating_mul(1024 * 1024 * 1024).saturating_sub(used);
         if budget == 0 { return Err("个人网盘配额已用完".to_string()); }
         let source_template = job_dir.join("%(title).80s.%(ext)s");
@@ -926,7 +1053,10 @@ async fn execute_extract(
         let mut args = vec![
             "--ignore-config".to_string(), "--encoding".to_string(), "utf-8".to_string(), "--no-playlist".to_string(), "--no-cache-dir".to_string(),
             "--no-plugin-dirs".to_string(), "--js-runtimes".to_string(), "node".to_string(),
-            "--no-progress".to_string(), "--no-simulate".to_string(), "--proxy".to_string(), proxy.url.clone(),
+            "--newline".to_string(), "--progress".to_string(), "--no-colors".to_string(),
+            "--progress-delta".to_string(), "0.25".to_string(),
+            "--progress-template".to_string(), download_jobs::YTDLP_TEMPLATE.to_string(),
+            "--no-simulate".to_string(), "--proxy".to_string(), proxy.url.clone(),
             "--socket-timeout".to_string(), "30".to_string(), "--retries".to_string(), "2".to_string(),
             "--fragment-retries".to_string(), "2".to_string(), "--downloader".to_string(), "native".to_string(),
             "--max-filesize".to_string(), budget.to_string(), "--print".to_string(), "after_move:filepath".to_string(),
@@ -943,8 +1073,8 @@ async fn execute_extract(
                 command.env(name, &proxy.url);
             }
             command.env_remove("NO_PROXY").env_remove("no_proxy");
-            match tokio::time::timeout(std::time::Duration::from_secs(7200), command.output()).await {
-                Ok(Ok(output)) if output.status.success() => {
+            match download_jobs::run_process(&mut command, run, std::time::Duration::from_secs(7200), true).await {
+                Ok(output) if output.status.success() => {
                     if let Some(path) = String::from_utf8_lossy(&output.stdout).lines().rev().find(|line| !line.trim().is_empty()) {
                         let file_name = Path::new(path.trim()).file_name().and_then(|name| name.to_str())
                             .ok_or_else(|| "下载器返回的文件名无效".to_string())?;
@@ -952,45 +1082,57 @@ async fn execute_extract(
                     }
                     break;
                 }
-                Ok(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => continue,
-                Ok(_) => break,
-                Err(_) => return Err("下载任务超时".to_string()),
+                Err(download_jobs::ProcessError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(download_jobs::ProcessError::Cancelled) => return Err(download_jobs::CANCELLED.into()),
+                Err(download_jobs::ProcessError::TimedOut) => return Err("下载任务超时".into()),
+                Err(download_jobs::ProcessError::TerminationFailed) => return Err("无法清理媒体输入临时文件".into()),
+                _ => break,
             }
         }
         let source = if let Some(path) = source {
             path
         } else {
+            run.phase("downloading")?;
             let client = reqwest::Client::builder().no_proxy()
                 .proxy(reqwest::Proxy::all(&proxy.url).map_err(|_| "代理配置无效".to_string())?)
                 .connect_timeout(std::time::Duration::from_secs(30))
                 .timeout(std::time::Duration::from_secs(7200))
                 .redirect(reqwest::redirect::Policy::limited(8)).build()
                 .map_err(|_| "无法创建下载客户端".to_string())?;
-            let response = client.get(url).send().await.map_err(|_| "无法下载媒体，请检查链接和网络连接".to_string())?
+            let response = run.wait(client.get(url).send()).await?.map_err(|_| "无法下载媒体，请检查链接和网络连接".to_string())?
                 .error_for_status().map_err(|error| format!("媒体地址请求失败：{}", error.status().map(|s| s.to_string()).unwrap_or_default()))?;
             let content_type = response.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("");
             if content_type.contains("text/html") || content_type.contains("application/json") {
                 return Err("网页解析失败；请确认 yt-dlp 已安装、网站受支持且链接可访问".to_string());
             }
             if response.content_length().map(|size| size > budget).unwrap_or(false) { return Err("媒体文件超过剩余配额".to_string()); }
+            let response_length = response.content_length();
             let path = match crate::storage::ensure_safe_file(&job_dir, "source.download").await {
                 Ok(path) => path, Err(response) => return Err(response_message(response).await),
             };
             let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&path).await.map_err(|_| "无法创建下载临时文件".to_string())?;
             let mut stream = response.bytes_stream();
             let mut size = 0u64;
-            while let Some(chunk) = stream.next().await {
+            let mut meter = download_jobs::TransferMeter::new(response_length);
+            while let Some(chunk) = run.wait(stream.next()).await? {
                 let chunk = chunk.map_err(|_| "媒体下载中断，文件未保存".to_string())?;
                 size = size.saturating_add(chunk.len() as u64);
                 if size > budget { return Err("媒体文件超过剩余配额".to_string()); }
                 file.write_all(&chunk).await.map_err(|_| "写入媒体文件失败".to_string())?;
+                meter.publish(run, size, false);
             }
             if size == 0 { return Err("媒体地址返回空文件".to_string()); }
             file.flush().await.map_err(|_| "保存媒体文件失败".to_string())?;
+            meter.publish(run, size, true);
             path
         };
-        verify_media(&source, mode == "mp4_best").await?;
-        let source_codec = if mode == "audio_original" { Some(source_audio_codec(&source).await?) } else { None };
+        run.phase("processing")?;
+        let probe = download_media_probe(run, &source, mode == "mp4_best").await?;
+        let source_codec = if mode == "audio_original" {
+            probe["streams"].as_array().and_then(|streams| streams.iter().find(|stream| stream["codec_type"] == "audio"))
+                .and_then(|stream| stream["codec_name"].as_str()).map(str::to_owned)
+        } else { None };
+        if mode == "audio_original" && source_codec.is_none() { return Err("媒体文件无效或不包含所需音视频轨道".into()); }
         let extension = if let Some(codec) = source_codec.as_deref() {
             download_modes::original_extension(codec)
         } else if download_modes::mp3_bitrate(mode).is_some() {
@@ -1013,11 +1155,16 @@ async fn execute_extract(
             "flac" => { command.args(["-vn", "-c:a", "flac"]); }
             _ => { command.args(["-map", "0:v:0", "-map", "0:a:0?", "-c:v", "copy", "-c:a", "aac", "-movflags", "+faststart"]); }
         }
-        let output = tokio::time::timeout(std::time::Duration::from_secs(7200), command.arg(&output_path).output()).await
-            .map_err(|_| "媒体转码超时".to_string())?
-            .map_err(|_| "未检测到 ffmpeg".to_string())?;
+        command.arg(&output_path);
+        let output = download_jobs::run_process(&mut command, run, std::time::Duration::from_secs(7200), false).await
+            .map_err(|error| match error {
+                download_jobs::ProcessError::Cancelled => download_jobs::CANCELLED.into(),
+                download_jobs::ProcessError::TimedOut => "媒体转码超时".to_string(),
+                download_jobs::ProcessError::TerminationFailed => "无法清理媒体输入临时文件".to_string(),
+                download_jobs::ProcessError::Io(_) => "未检测到 ffmpeg".to_string(),
+            })?;
         if !output.status.success() { return Err("媒体转码失败，未保存为成功任务".to_string()); }
-        verify_media(&output_path, mode == "mp4_best").await?;
+        download_media_probe(run, &output_path, mode == "mp4_best").await?;
         let size = fs::metadata(&output_path).await.map_err(|_| "转码产物不存在".to_string())?.len();
         if size == 0 || size > budget { return Err("转码产物为空或超过剩余配额".to_string()); }
         // Rename inside the private staging directory only; drive chooses the
@@ -1034,13 +1181,22 @@ async fn execute_extract(
         if let Err(response) = state.require_service(headers, "drive").await {
             return Err(response_message(response).await);
         }
+        // This transition shares the cancellation endpoint's task lock. Once
+        // Drive receives the commit, cancellation must not orphan a saved file.
+        run.phase("saving")?;
         match crate::storage::commit_staged(state, &current_user, &job_id, &filename, target_folder).await {
             Ok(file) => Ok(file),
             Err(response) => Err(response_message(response).await),
         }
     }.await;
-    let _ = fs::remove_dir_all(&job_dir).await;
-    result
+    if run.control.cleanup_failed() { return Err(ExtractFailure::CleanupFailed); }
+    if let Err(error) = fs::remove_dir_all(&job_dir).await {
+        if error.kind() != std::io::ErrorKind::NotFound {
+            if result.is_ok() { run.cleanup_warning(); }
+            else { return Err(ExtractFailure::CleanupFailed); }
+        }
+    }
+    if run.control.is_cancelled() { Err(ExtractFailure::Cancelled) } else { result.map_err(ExtractFailure::Failed) }
 }
 
 pub async fn create_extract_task(
@@ -1068,6 +1224,14 @@ pub async fn create_extract_task(
         format_mode: req.format_mode.clone(),
         target_folder: target_folder.clone(),
         status: "queued".to_string(),
+        phase: "queued".to_string(),
+        progress_percent: None,
+        downloaded_bytes: 0,
+        total_bytes: None,
+        speed_bytes_per_sec: None,
+        eta_seconds: None,
+        cancellable: true,
+        control: download_jobs::DownloadControl::new(),
         progress_msg: "已加入队列，等待可用处理资源".to_string(),
         progress_code: "download.queued".to_string(),
         progress_params: serde_json::json!({}),
@@ -1081,7 +1245,7 @@ pub async fn create_extract_task(
         let active = state
             .extract_tasks
             .iter()
-            .filter(|entry| matches!(entry.status.as_str(), "queued" | "running"));
+            .filter(|entry| matches!(entry.status.as_str(), "queued" | "running" | "cancelling"));
         let mut own_count = 0usize;
         let mut total = 0usize;
         for entry in active {
@@ -1105,40 +1269,50 @@ pub async fn create_extract_task(
     );
     let background = state.clone();
     let task_id = task.id.clone();
+    let run = download_jobs::TaskRun::new(state.extract_tasks.clone(), &task);
     let mode = req.format_mode;
     tokio::spawn(async move {
-        let _permit = match download_slots().acquire_owned().await {
-            Ok(permit) => permit,
-            Err(_) => return,
-        };
-        let result = match background.require_service(&headers, "downloader").await {
-            Ok(current_user) => {
-                if let Some(mut entry) = background.extract_tasks.get_mut(&task_id) {
-                    entry.status = "running".to_string();
-                    entry.progress_msg = "正在下载、校验与转码…".to_string();
+        let result = async {
+            let _permit = match run.wait(download_slots().acquire_owned()).await {
+                Ok(Ok(permit)) => permit,
+                _ => return Err(ExtractFailure::Cancelled),
+            };
+            match background.require_service(&headers, "downloader").await {
+                Ok(current_user) => {
+                    execute_extract(&background, &current_user, &headers, &url, &mode, &target_folder, &run).await
                 }
-                execute_extract(
-                    &background,
-                    &current_user,
-                    &headers,
-                    &url,
-                    &mode,
-                    &target_folder,
-                )
-                .await
+                Err(response) => Err(ExtractFailure::Failed(response_message(response).await)),
             }
-            Err(response) => Err(response_message(response).await),
-        };
+        }.await;
         if let Some(mut entry) = background.extract_tasks.get_mut(&task_id) {
+            entry.cancellable = false;
+            entry.speed_bytes_per_sec = None;
+            entry.eta_seconds = None;
+            let result = if entry.status == "cancelling" && !matches!(result, Err(ExtractFailure::CleanupFailed)) {
+                Err(ExtractFailure::Cancelled)
+            } else { result };
             match result {
                 Ok(file) => {
                     entry.status = "completed".to_string();
+                    entry.phase = "completed".into();
+                    entry.progress_percent = Some(100.0);
                     entry.progress_msg = format!("已保存至 {}", file.rel_path);
                     entry.output_file = Some(file.rel_path);
                 }
-                Err(message) => {
+                Err(ExtractFailure::Cancelled) => {
+                    entry.status = "cancelled".into();
+                    entry.phase = "cancelled".into();
+                    entry.progress_percent = None;
+                    entry.progress_msg = download_jobs::CANCELLED.into();
+                }
+                Err(failure) => {
                     entry.status = "error".to_string();
-                    entry.progress_msg = message;
+                    entry.phase = "error".into();
+                    entry.progress_percent = None;
+                    entry.progress_msg = match failure {
+                        ExtractFailure::Failed(message) => message,
+                        _ => "无法清理媒体输入临时文件".into(),
+                    };
                 }
             }
         }

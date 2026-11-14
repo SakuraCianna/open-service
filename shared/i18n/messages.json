@@ -1023,6 +1023,38 @@
     "zh-CN": "正在下载、校验与转码…",
     "en": "Downloading, verifying, and converting…"
   },
+  "download.resolving": {
+    "zh-CN": "正在读取媒体信息…",
+    "en": "Reading media information…"
+  },
+  "download.downloading": {
+    "zh-CN": "正在下载…",
+    "en": "Downloading…"
+  },
+  "download.converting": {
+    "zh-CN": "正在校验和处理音视频…",
+    "en": "Checking and processing media…"
+  },
+  "download.saving": {
+    "zh-CN": "正在保存到网盘…",
+    "en": "Saving to your drive…"
+  },
+  "download.cancelling": {
+    "zh-CN": "正在取消…",
+    "en": "Cancelling…"
+  },
+  "download.cancelled": {
+    "zh-CN": "下载已取消",
+    "en": "Download cancelled"
+  },
+  "download.task_missing": {
+    "zh-CN": "下载任务不存在",
+    "en": "Download task not found"
+  },
+  "download.cannot_cancel": {
+    "zh-CN": "任务正在保存或已结束，无法取消",
+    "en": "This task is saving or has already finished"
+  },
   "download.saved": {
     "zh-CN": "已保存至 {{path}}",
     "en": "Saved to {{path}}"

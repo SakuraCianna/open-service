@@ -2200,6 +2200,7 @@ async fn main() {
             "/api/downloader/tasks",
             get(features::list_extract_tasks).post(features::create_extract_task),
         )
+        .route("/api/downloader/tasks/:id", axum::routing::delete(features::cancel_extract_task))
         // 工具箱：服务端 FFmpeg 音视频处理
         .route("/api/toolbox/media", post(features::run_media_toolbox))
         .route("/api/toolbox/audio/preview", get(audio_preview::waveform))
