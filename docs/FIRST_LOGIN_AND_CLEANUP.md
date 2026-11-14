@@ -30,3 +30,11 @@ Core 不再安装旧文档虚拟环境；Rust multipart 特性及五个仅为旧
 - 新 Core 运行镜像中旧文档环境不存在，`yt-dlp 2026.10.26` 和 Node `26.13.1` 仍可执行。
 
 日志与报告位于 `target/first-login-cleanup`；生产部署的状态核对另记录于交接文档。
+
+## 部署核对
+
+本批代码已更新现有 Core、Drive。公网首页及健康接口为 200，新前端入口 `/assets/index-BhzOBD2v.js` 实际包含首次改密界面；匿名账号及两工具入口为 401，旧文档能力接口为 404。
+
+部署前后的 Core schema 和完整账号行摘要相同，3 个账号均启用，实际 `.env` 摘要相同。Drive 以只读方式执行 `quick_check` 为 `ok`，分享版本字段保留。Caddy、ConvertX、IT-Tools 容器身份未变；Applio 镜像保留。Core 镜像为 `c184bd23d71e…`，Drive 为 `6e534fa59a69…`。
+
+部署状态在 `target/first-login-cleanup/deployment.json`、`core-after.json`、`drive-db-after.json`。验证栈、工具容器及本轮工具/候选标签已清理，替换下来的旧 Core/Drive 镜像已移除。
