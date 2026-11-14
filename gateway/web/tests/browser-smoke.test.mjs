@@ -296,6 +296,10 @@ test('isolated browser regression: directory, upload/logout, locale, preview and
 
     await click('系统监控');
     await waitFor(`document.querySelector('[data-service-id="applio"]') !== null`);
+    assert.equal(await evaluate(`document.querySelector('[data-service-control]') === null`), true, 'The monitor must remain read-only for administrators');
+    assert.equal(await evaluate(`document.querySelector('button[aria-label^="重启"]') === null`), true);
+    await click('管理服务');
+    await waitFor(`document.querySelector('[data-service-id="applio"] [data-service-control="applio"]') !== null`);
     assert.equal(await evaluate(`document.querySelector('[data-service-control="applio"]').textContent.trim()`), '已关闭');
     assert.equal(await evaluate(`document.querySelector('[aria-label="重启网盘"]') === null && document.querySelector('[aria-label="重启工具箱"]') === null`), true);
     holdServiceAction = deferred();
@@ -329,6 +333,8 @@ test('isolated browser regression: directory, upload/logout, locale, preview and
     await evaluate(`document.querySelector('[data-service-control="drive"]').click()`);
     await waitFor(`document.querySelector('[data-service-control="drive"]').textContent.trim() === '已启用'`);
     assert.deepEqual(serviceActions, [['applio','start'],['applio','restart'],['applio','stop'],['applio','stop'],['toolbox','disable'],['toolbox','enable'],['drive','disable'],['drive','enable']]);
+    await click('系统监控');
+    await waitFor(`document.querySelector('[data-service-id="applio"]') !== null && document.querySelector('[data-service-control]') === null`);
     const previews = path.join(canonicalProject, 'target', 'previews');
     try { await mkdir(previews); } catch (error) { if (error.code !== 'EEXIST') throw error; }
     assert.ok(!(await lstat(previews)).isSymbolicLink());
@@ -412,9 +418,15 @@ test('isolated browser regression: directory, upload/logout, locale, preview and
     await delay(150);
     assert.equal(await evaluate(`document.body.innerText.includes('private-a-upload.txt')`), false);
     assert.equal(await evaluate(`document.body.innerText.includes('private-a.txt')`), false);
+    assert.equal(await evaluate(`[...document.querySelectorAll('#service-navigation button')].some(button => button.textContent.trim() === '服务列表')`), false, 'Friends must not receive the administrator service entry');
     await click('系统监控');
     await waitFor(`document.querySelector('[data-service-id="applio"]') !== null`);
     assert.equal(await evaluate(`document.querySelector('[data-service-control]') === null`), true);
+    assert.equal(await evaluate(`[...document.querySelectorAll('button')].some(button => button.textContent.trim() === '管理服务')`), false);
+    await evaluate(`window.history.replaceState({openServiceTab:'services'},'', '/');window.dispatchEvent(new PopStateEvent('popstate'))`);
+    await waitFor(`document.querySelector('[data-service-id="applio"]') !== null && ![...document.querySelectorAll('main h2')].some(heading => heading.textContent.trim() === '服务列表')`);
+    assert.equal(await evaluate(`document.querySelector('[data-service-control]') === null && document.querySelector('button[aria-label^="重启"]') === null`), true, 'A stale administrator tab must fall back to the read-only monitor');
+    assert.equal(await evaluate(`[...document.querySelectorAll('#service-navigation button')].some(button => button.textContent.trim() === '服务列表')`), false);
 
     otherRuntimeOwner = 'friend@example.test';
     runtimeStartFailures = 1;

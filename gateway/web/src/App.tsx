@@ -130,11 +130,13 @@ const PortalApp: React.FC<{ location: ReturnType<typeof readLocation> }> = ({ lo
   };
   const [authChecking, setAuthChecking] = useState(true);
   const [loginNotice, setLoginNotice] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<TabKey>(
+  const [requestedTab, setActiveTab] = useState<TabKey>(
     location.tab || tabForPath(path)
   );
+  const activeTab = requestedTab === 'services' && user?.role !== 'admin' ? 'monitor' : requestedTab;
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const navigateToTab = (tab: TabKey) => {
+    if (tab === 'services' && accountRef.current?.role !== 'admin') tab = 'monitor';
     const targetPath = tab === 'applio' ? '/applio' : '/';
     window.history.pushState({ openServiceTab: tab }, '', targetPath);
     window.dispatchEvent(new PopStateEvent('popstate'));
@@ -915,7 +917,8 @@ const PortalApp: React.FC<{ location: ReturnType<typeof readLocation> }> = ({ lo
     }
   }, [monitor, serviceOperations, user]);
 
-  const renderServiceControls = (service: ServiceStatusView) => {
+  const renderServiceControls = (service: ServiceStatusView, interactive = true) => {
+    const canManage = interactive && user?.role === 'admin';
     const runtime = serviceRuntime(service);
     const operation = serviceOperations[service.service_id];
     const running = runtime === 'container' ? service.container.running : service.enabled;
@@ -927,12 +930,12 @@ const PortalApp: React.FC<{ location: ReturnType<typeof readLocation> }> = ({ lo
     const content = <>{operation ? <RotateCw className="w-3.5 h-3.5 motion-safe:animate-spin" /> : <span className={`w-2 h-2 rounded-full ${running ? 'bg-[#34A853]' : 'bg-[#EA4335]'}`} />}{label}</>;
     return (
       <div className="flex flex-wrap items-center gap-2">
-        {user?.role === 'admin' ? (
+        {canManage ? (
           <button type="button" data-service-control={service.service_id} aria-label={tr('common.serviceAction', { action: actionLabel, name: serviceText(service.service_id, service.display_name) })} aria-busy={Boolean(operation)} disabled={Boolean(operation)} onClick={() => { void handleAdminServiceAction(service.service_id, action); }} className={`min-w-24 px-4 py-2 rounded-full text-xs font-medium inline-flex items-center justify-center gap-2 transition disabled:cursor-wait ${statusClass}`} title={operation ? label : tr('common.serviceAction', { action: actionLabel, name: serviceText(service.service_id, service.display_name) })}>
             {content}
           </button>
         ) : <span className={`min-w-24 px-4 py-2 rounded-full text-xs font-medium inline-flex items-center justify-center gap-2 ${statusClass}`}>{content}</span>}
-        {user?.role === 'admin' && runtime === 'container' && service.container.running && (
+        {canManage && runtime === 'container' && service.container.running && (
           <button type="button" disabled={Boolean(operation)} aria-label={tr("app.text_b6d9c8e285", { p0: serviceText(service.service_id, service.display_name) })} title={tr("app.text_5628228928")} onClick={() => { void handleAdminServiceAction(service.service_id, 'restart'); }} className="p-2 rounded-full hover:bg-[#E9EEF6] text-[#444746] disabled:opacity-40 transition cursor-pointer"><RotateCw className="w-4 h-4" /></button>
         )}
       </div>
@@ -1223,7 +1226,7 @@ const PortalApp: React.FC<{ location: ReturnType<typeof readLocation> }> = ({ lo
             >
               <Wrench className="w-4 h-4" />{tr("app.text_deebb61dcf")}</button>
 
-            <button
+            {user.role === 'admin' && <button
               onClick={() => {
                 navigateToTab('services');
               }}
@@ -1233,7 +1236,7 @@ const PortalApp: React.FC<{ location: ReturnType<typeof readLocation> }> = ({ lo
                   : 'text-[#444746] hover:bg-[#E9EEF6]'
               }`}
             >
-              <Layers className="w-4 h-4" />{tr("app.text_0b6b975d56")}</button>
+              <Layers className="w-4 h-4" />{tr("app.text_0b6b975d56")}</button>}
 
             <button
               onClick={() => {
@@ -1731,8 +1734,8 @@ const PortalApp: React.FC<{ location: ReturnType<typeof readLocation> }> = ({ lo
             {/* ================================================================
                 TAB: 服务列表与显卡独占锁
                ================================================================ */}
-            {activeTab === 'services' && (
-              <div className="bg-white rounded-3xl border border-[#E1E3E1] p-6 space-y-5">
+            {activeTab === 'services' && user.role === 'admin' && (
+              <div data-testid="service-management" className="bg-white rounded-3xl border border-[#E1E3E1] p-6 space-y-5">
                 <div>
                   <h2 className="text-lg font-medium text-[#1F1F1F]">{tr("app.text_0b6b975d56")}</h2>
                   <p className="text-xs text-[#444746] mt-1">{tr("app.text_f5955e7d9f")}</p>
@@ -1743,6 +1746,7 @@ const PortalApp: React.FC<{ location: ReturnType<typeof readLocation> }> = ({ lo
                     return (
                       <div
                         key={svc.service_id}
+                        data-service-id={svc.service_id}
                         className="rounded-2xl border border-[#E1E3E1] bg-[#F8FAFD] p-5 flex flex-col justify-between gap-4"
                       >
                         <div className="space-y-2.5">
@@ -1976,8 +1980,7 @@ const PortalApp: React.FC<{ location: ReturnType<typeof readLocation> }> = ({ lo
                           {runtime === 'native' && <span className={service.container.running ? '' : 'text-[#B3261E]'}>{service.container.running ? tr('app.text_7e8b4e9726') : tr('app.text_5def3fcd60')}</span>}
                           {service.occupied_by_email && <span className="min-w-0 break-all text-[#0B57D0]">{service.occupied_by_email}</span>}
                         </div>
-                        <div className="col-start-2 row-start-1 justify-self-end sm:col-start-3">{renderServiceControls(service)}</div>
-                        {serviceErrors[service.service_id] && <p role="alert" className="col-span-2 break-words text-xs text-[#B3261E] sm:col-span-3">{displayMessage(serviceErrors[service.service_id])}</p>}
+                        <div className="col-start-2 row-start-1 justify-self-end sm:col-start-3">{renderServiceControls(service, false)}</div>
                       </div>;
                     })}
                   </div>
