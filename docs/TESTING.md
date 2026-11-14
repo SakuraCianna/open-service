@@ -19,12 +19,12 @@
 
 | 套件 | 内容 | 最近一次完整验证基线 |
 | --- | --- | --- |
-| `test-web` | 工具函数、邀请解析、重连退避、双语词条及实际 Chromium 门户交互 | 95 项；首次整套 93 过，补齐两处 fixture 后定向 3 项全过 |
-| `test-rust` | Core 与 Drive 的内存数据库、路由、路径、权限、配额及进程控制回归 | Core 117 + Drive 43 项 |
+| `test-web` | 工具函数、邀请解析、重连退避、双语词条及实际 Chromium 门户交互 | 整套 102 项通过；最后 ZIP 去重改动另跑网盘 20 项全过 |
+| `test-rust` | Core 与 Drive 的内存数据库、路由、路径、权限、配额及进程控制回归 | Core 117 + Drive 66 项 |
 | `test-python` | 共享消息目录、Applio bootstrap 边界、SQLite 备份 helper | 2 + 55 + 6 项；bootstrap 补齐 fixture 后完整复跑 |
 | `test-drive` | 真正启动隔离 Core/Drive，验证上传、移动、分享、预览与文件字节 | 独立 HTTP 流程，不计入上面单元测试数 |
 
-以上来自 2026-11-15 本批执行记录，不代替后续修改后的实际输出。首次 web 的两个失败分别是新语言空间未登记、工具箱缺少全局任务 GET fixture；bootstrap 失败为抽取函数的 fixture 未载入真实辅助函数。修复均保留原断言，未跳过检查。
+以上为截至 2026-11-15 各套件最近一次实际执行记录，不代替后续修改后的输出。网盘批次重跑了 Core/Drive、完整门户及共享消息目录；未改动的 bootstrap 和备份 helper 沿用上一批记录，GPU 与工具转换引擎没有在本批重跑。
 
 ## 门户测试分工
 
@@ -35,7 +35,7 @@
 | `frontend-utils`、`room-entry`、`i18n-resources` | 工具函数、邀请不透明 token、翻译键与参数 |
 | `browser-smoke`、`i18n-entry-browser` | 登录/退出、语言偏好、公共分享及基础页面 |
 | `initial-password-browser` | 首次改密弹窗、当前会话保留、换号/旧响应隔离 |
-| `drive-experience-browser` | 多选、移动、站内确认、预览及行操作菜单 |
+| `drive-experience-browser` | 全盘搜索/类型筛选/旧响应隔离、多选、原生 ZIP 链接及父子去重、回收站确认/恢复/失败重试、移动和预览 |
 | `interface-flow-browser` | 房间控制、字幕 TextTrack、断线状态、下载结果联动 |
 | `downloader-progress-browser` | 真实浏览器中的进度展示、未知总量、取消竞态和账号切换 |
 | `task-dock-browser` | 跨页面共用轮询、一次完成提醒、实际结果路径、暂停/继续/取消、临时上传和换号隔离 |
@@ -48,6 +48,12 @@
 ## 真实 Core/Drive 流程
 
 `tools/test_drive_experience.py`、`test_applio_import.py` 使用隔离账号、数据库和实际文件。后者涵盖真实分片上传、目录整树预检、FFprobe、配额、编号、私有来源和电脑临时副本清理。最近发布镜像验收为 152 次 HTTP 检查、10 次成功导入、29 项拒绝；模型/index 样例只验证传输和私有属性，从不加载为推理模型。
+
+网盘联合流程已扩展到真实搜索、ZIP CRC/UTF-8/空目录/STORE 解码、回收站跨 Drive 重启恢复、撞名编号、配额、旧分享不可复活、账号/公共区权限、ZIP 中断后继续写入，以及电脑导入临时目录和未完成上传的清理。使用实际 Core/Drive 二进制和合成文件，不通过写入真实账号数据验证。
+
+最终 Core/Drive 候选镜像完成网盘 170 次 HTTP 检查、Applio 导入 152 次检查（10 次成功、29 项拒绝）；同时将候选镜像的前端产物用于网盘 Chromium 回归，20 项通过。未启动真实 GPU 工坊，也未对正式网盘执行测试写入。
+
+`search_archive.rs` 的 7 项专项包含超过 4 GiB 稀疏文件的 Zip64 大小提示、背压和断开文件句柄回收；没有完整传输 4 GiB。`trash.rs` 的 16 项专项检查损坏记录、目录链接、过期清理、上传锁顺序、部分失败及临时导入例外。清空失败必须返回错误并保留不可信内容，不能靠删除这些断言来通过。
 
 工具镜像入口另有 `applio-import-integration` 和 `watch-integration`，并非 `manage.ps1` 新增子命令。手动运行时复用工具 Compose 的输出变量和目录设置；`test-drive` 服务的命令可以覆写为 `applio-import-integration`，保留独立输出目录。
 

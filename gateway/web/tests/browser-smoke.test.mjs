@@ -134,6 +134,8 @@ test('isolated browser regression: directory, upload/logout, locale, preview and
     let slowDirectory = null;
     let holdChunk = null;
     let holdComplete = null;
+    let nextSavedName = 'renamed(1).txt';
+    const uploadedNames = [];
     let chunkStarted = false;
     let completeStarted = false;
     let lastPreviewRange;
@@ -211,11 +213,14 @@ test('isolated browser regression: directory, upload/logout, locale, preview and
           const scope = url.searchParams.get('scope');
           const owner = currentUser;
           if (scope === 'personal' && slowDirectory) await slowDirectory.promise;
-          data = { scope, current_path: url.searchParams.get('path'), used_bytes: 0, quota_bytes: 100000, items: scope === 'public' ? [item('public.txt')] : owner.id === 1 ? [item('private-a.txt'), item('huge.log', 1024 ** 3)] : [item('private-b.txt')] };
+          data = { scope, current_path: url.searchParams.get('path'), used_bytes: 0, quota_bytes: 100000, items: scope === 'public' ? [item('public.txt')] : owner.id === 1 ? [item('private-a.txt'), item('huge.log', 1024 ** 3), ...uploadedNames.map(name => item(name))] : [item('private-b.txt')] };
+        } else if (url.pathname === '/api/drive/search') {
+          const scope = url.searchParams.get('scope'); const query = url.searchParams.get('q');
+          data = { scope, query, items: uploadedNames.filter(name => name.includes(query)).map(name => item(name)), truncated: false, scanned_entries: uploadedNames.length };
         } else if (url.pathname === '/api/drive/shares') data = [];
         else if (url.pathname === '/api/drive/upload/init') data = { upload_id: 'isolated-upload', chunk_size: 8388608, total_chunks: 1, uploaded_chunks: [] };
         else if (url.pathname.startsWith('/api/drive/upload/chunk/')) { chunkStarted = true; if (holdChunk) await holdChunk.promise; }
-        else if (url.pathname.startsWith('/api/drive/upload/complete/')) { completeStarted = true; if (holdComplete) await holdComplete.promise; data = { filename: 'renamed(1).txt', rel_path: 'renamed(1).txt' }; }
+        else if (url.pathname.startsWith('/api/drive/upload/complete/')) { completeStarted = true; if (holdComplete) await holdComplete.promise; uploadedNames.push(nextSavedName); data = { filename: nextSavedName, rel_path: nextSavedName }; }
         else if (url.pathname === '/api/drive/download') { lastPreviewRange = Object.entries(request.headers).find(([key]) => key.toLowerCase() === 'range')?.[1]; data = 'x'.repeat(512 * 1024); contentType = 'text/plain'; }
         else if (url.pathname === '/api/applio/workspace') {
           if (applioWorkspaceFailure) { status = 503; data = { error: '模拟状态请求失败' }; }
@@ -272,14 +277,15 @@ test('isolated browser regression: directory, upload/logout, locale, preview and
       }
     };
     const click = (text) => evaluate(`(() => { const button = [...document.querySelectorAll('button')].find(node => node.textContent.trim() === ${JSON.stringify(text)}); if (!button) throw new Error('Button missing'); button.click(); })()`);
-    const upload = () => evaluate(`(() => { const transfer = new DataTransfer(); transfer.items.add(new File(['test'], 'private-a-upload.txt')); const input = document.querySelector('input[type=file]'); input.files = transfer.files; input.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    const upload = (filename = 'private-a-upload.txt') => evaluate(`(() => { const transfer = new DataTransfer(); transfer.items.add(new File(['test'], ${JSON.stringify(filename)})); const input = document.querySelector('input[type=file]'); input.files = transfer.files; input.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    const search = (query) => evaluate(`(()=>{const input=document.querySelector('[data-testid="drive-search"]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,${JSON.stringify(query)});input.dispatchEvent(new Event('input',{bubbles:true}))})()`);
 
     await page.send('Page.navigate', { url: origin });
     await waitFor(`document.body.innerText.includes('private-a.txt')`);
-    await evaluate(`void (window.__localeSearchInput = document.querySelector('input[placeholder="搜索当前目录..."]'))`);
+    await evaluate(`void (window.__localeSearchInput = document.querySelector('[data-testid="drive-search"]'))`);
     await click('English');
     await waitFor(`document.documentElement.lang === 'en' && document.body.innerText.includes('My drive')`);
-    assert.equal(await evaluate(`document.querySelector('input[placeholder="Search this folder…"]') === window.__localeSearchInput`), true, 'Language changes preserve controlled input nodes');
+    assert.equal(await evaluate(`document.querySelector('[data-testid="drive-search"]') === window.__localeSearchInput && window.__localeSearchInput.placeholder === 'Search the entire drive'`), true, 'Language changes preserve controlled input nodes');
     assert.equal(await evaluate(`document.cookie.includes('os_locale=en') && localStorage.getItem('open-service:locale') === 'en'`), true);
     await click('中文');
     await waitFor(`document.documentElement.lang === 'zh-CN'`);
@@ -392,6 +398,13 @@ test('isolated browser regression: directory, upload/logout, locale, preview and
     assert.equal(await evaluate(`document.querySelector('[data-task-upload]').innerText.includes('private-a-upload.txt')`), false, 'Completed uploads use the filename returned by Drive');
     await evaluate(`document.querySelector('[data-task-upload] button:has(svg.lucide-folder-open)').click()`);
     await waitFor(`document.querySelector('tbody').innerText.includes('private-a.txt')`);
+
+    await search('search-upload');
+    await waitFor(`document.querySelector('[data-testid="drive-empty-search"]')!==null`);
+    nextSavedName = 'search-upload(1).txt'; await upload('source-search.txt');
+    await waitFor(`document.querySelector('[data-drive-select="search-upload(1).txt"]')!==null`);
+    assert.equal(await evaluate(`document.querySelector('[data-testid="drive-search"]').value`), 'search-upload', 'Successful uploads refresh active recursive results without editing the query');
+    await search('');
 
     await click('个人文件');
     await waitFor(`document.body.innerText.includes('huge.log')`);

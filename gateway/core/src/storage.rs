@@ -94,6 +94,9 @@ fn absolute_path(path: &Path, anchor: &Path) -> Result<PathBuf, Response> {
 }
 
 fn relative_parts(relative: &str, allow_empty: bool) -> Result<Vec<&str>, Response> {
+    if relative.split('/').any(|part| part.eq_ignore_ascii_case(".trash")) {
+        return Err(crate::i18n::error_code(StatusCode::FORBIDDEN, "drive.trash_protected", serde_json::json!({})));
+    }
     if relative.is_empty() && allow_empty {
         return Ok(Vec::new());
     }
@@ -457,6 +460,8 @@ mod tests {
             "a.wav:stream",
             "/a.wav",
             "folder\\a.wav",
+            ".trash/item/payload",
+            "folder/.TrAsH/item",
         ] {
             assert!(
                 safe_user_input(Path::new("."), path).await.is_err(),

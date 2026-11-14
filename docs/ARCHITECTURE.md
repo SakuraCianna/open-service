@@ -49,7 +49,7 @@ Core 的主要模块：
 - `initial_password.rs`、`mail.rs`、`drive_activity.rs`、`monitor.rs`、`web_assets.rs`：首次改密、邮件、活动、监控与静态资源。
 - `runtime_busy.rs`：供管理脚本读取的活动下载数和工坊启动状态，不返回账号或任务内容。
 
-Drive 由 `main.rs` 和 `import_directory.rs` 组成。Cargo workspace 当前仅包含 Core、Drive 两个二进制项目。Rust 工具链固定在 `rust-toolchain.toml`，依赖版本由各应用锁文件和镜像构建文件维护。
+Drive 的 `main.rs` 提供分片、配额和分享，`import_directory.rs` 提交完整目录，`search_archive.rs` 提供递归搜索和流式 ZIP，`trash.rs` 管理回收站。Cargo workspace 当前仅包含 Core、Drive 两个二进制项目。Rust 工具链固定在 `rust-toolchain.toml`，依赖版本由各应用锁文件和镜像构建文件维护。
 
 宿主机持久化目录如下；容器内相应挂载路径由 Compose 和 Core 创建逻辑决定。
 
@@ -58,6 +58,7 @@ Drive 由 `main.rs` 和 `import_directory.rs` 组成。Cargo workspace 当前仅
 | `gateway/data/core.db` | Core SQLite/WAL：账号、验证码、会话、服务开关及占用记录 |
 | `services/drive/data/drive.db` | Drive SQLite/WAL：上传会话、分享记录；同目录 `chunks_tmp` 保存分片 |
 | `storage/users/<storage_dir>` | 当前用户网盘；包含 `downloads` 与 `applio` |
+| 个人根或公共根下 `.trash/<24位hex>` | 回收站元数据 `meta.json` 和原文件/目录 `payload`；公共回收站只对管理员开放 |
 | `storage/users/<storage_dir>/applio` | `models`、`audios`、`outputs`、`datasets` 与 `.runtime` |
 | `storage/public` | 公共网盘及 `applio_models`、`applio_pretrained`、`uvr5_models` 资源池 |
 | `storage/jobs_tmp/<job_id>` | Core 处理和提交前的随机任务暂存 |
@@ -111,8 +112,12 @@ Core 的受管 FFmpeg/FFprobe 只接受固定本地协议/格式及独立 argv�
 | Drive 路径（`/api/drive` 前缀） | 契约 |
 | --- | --- |
 | `GET /files?scope=&path=`、`POST /mkdir` | 当前目录列表与新建目录 |
+| `GET /search?scope=&q=&kind=` | 当前区域全树文件名搜索和类型筛选，返回 `items/truncated/scanned_entries` |
+| `GET /archive?scope=&paths=` | `paths` 是 URL 编码后的 JSON 路径数组；原生流式 ZIP 下载 |
 | `POST /rename`、`POST /move`、`POST /copy` | 同级改名、同区域跨目录移动、复制到个人网盘 |
-| `DELETE /item?scope=&path=` | 删除文件/目录；参数在 query，不在 JSON body |
+| `DELETE /item?scope=&path=` | 移入当前区域回收站，返回 `trash_id`；参数在 query，不在 JSON body |
+| `GET/DELETE /trash?scope=` | 回收站列表/清空；列表包含保留期限、原路径、删除及到期时间 |
+| `POST /trash/:id/restore`、`DELETE /trash/:id?scope=` | 提交 `{scope}` 恢复原位置/永久删除一项；恢复返回实际 `filename/rel_path` |
 | `POST /upload/init` | 校验用户/目标/内容，预留配额和实际名称，返回已完成分片 |
 | `PUT /upload/chunk/:upload_id/:chunk_index` | 按上传会话归属、索引与大小写入分片 |
 | `POST /upload/complete/:upload_id` | 流式合并，核对大小和 SHA-256，提交最终文件 |
@@ -126,7 +131,15 @@ Core 的受管 FFmpeg/FFprobe 只接受固定本地协议/格式及独立 argv�
 
 分享仅针对单文件，入口 `/s/<token>`，匿名 API 为 `/api/public/share/:token/{info,download}`，有效期最多 7 天。分享保存内容 SHA-256 与文件版本，删除、改名、移动或同路径替换后旧链接失效；旧库 `file_version` 为空时先核对内容再绑定版本。Drive 启动仅为兼容旧库补可空的版本列。
 
-Core 媒体处理与 ConvertX 保存先写 `storage/jobs_tmp`，由 Drive 统一检查配额和命名。网盘活动只在已鉴权代理成功响应后记录；目录轮询、失败和匿名分享不计为好友操作，“开始下载”不代表完整传输成功。文本预览的实际读取硬上限为 256 KiB；PDF、音视频和图片走各自预览组件。当前搜索只筛选当前目录；没有回收站、递归搜索或 ZIP 打包接口，删除仍是物理删除。
+Core 媒体处理与 ConvertX 保存先写 `storage/jobs_tmp`，由 Drive 统一检查配额和命名。网盘活动只在已鉴权代理成功响应后记录；目录/搜索/回收站轮询、失败和匿名分享不计为好友操作，“开始下载”不代表完整传输成功。文本预览的实际读取硬上限为 256 KiB；PDF、音视频和图片走各自预览组件。
+
+搜索只遍历当前 `personal` 或 `public` 区域，不跨账号、不读取文件正文。按名称大小写不敏感匹配，可筛选音频、视频、图片、模型、文档或文件夹。最多返回 200 项，遍历 10000 个条目、32 层；到达上限或无法完整读取时标记 `truncated`，门户提示缩小范围。隐藏目录、`.assembling`、链接及特殊文件不进入结果。
+
+ZIP 一次接受 1–100 个文件/目录，保留区域根相对层级和空目录，以 STORE 模式流式输出，并使用 Zip64。响应前检查重复/父子包含、链接和路径边界，最多遍历 10000 项、32 层；隐藏内容和 `.assembling` 不打包。每次只打开当前文件，缓冲固定，不把完整 ZIP 写入磁盘或读入内存。慢下载不长期持有修改锁；中途修改源文件会使流失败，客户端断开会停止生成，不能据此视为完整下载。
+
+回收站在文件系统持久化，不增加数据库表。先独占写入元数据，再以无覆盖移动保存原内容；进程重启后仍可恢复。个人回收站及元数据计入配额，清空或过期清理后才释放。保留 7 天，列表访问和每 30 分钟后台检查执行到期清理。恢复安全重建原父目录，同名自动编号，不恢复旧分享；活动上传涉及的路径不能移入回收站。普通文件/上传/媒体/Applio 导入入口保留 `.trash` 名称，不能直接访问其内部内容；公共回收站仅管理员可管理。
+
+电脑导入生成的个人临时目录 `.applio-imports/<标准UUID>` 是清理例外：仅这个完整目录沿用直接清理，取消其中本人的未完成上传并清理分片，返回 `{ok:true}`，不送入回收站。父目录、目录内单文件、其他隐藏路径、公共区或恰好同名的普通文件不使用此例外；已导入的正式副本保留。清理不提供任意文件的永久删除参数。
 
 ## 受邀放映室
 

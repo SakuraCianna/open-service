@@ -1,6 +1,7 @@
 """Run the real Core/Drive HTTP workflow in a Docker-only, disposable workspace."""
 import hashlib
 import http.client
+import io
 from http.cookies import SimpleCookie
 import json
 import os
@@ -11,6 +12,7 @@ import subprocess
 import time
 from urllib.parse import urlencode
 import uuid
+import zipfile
 
 
 def free_port():
@@ -35,7 +37,8 @@ def main():
                        STORAGE_ROOT_PATH=str(output / 'storage'), WEB_DIST_DIR=str(project / 'gateway/web/dist'),
                        ADMIN_EMAIL='drive-admin@example.test', ADMIN_INITIAL_PASSWORD='test-only123456',
                        PUBLIC_BASE_URL=f'http://127.0.0.1:{core_port}', SMTP_USERNAME='', SMTP_AUTH_CODE='')
-    binaries = Path(environment['CARGO_TARGET_DIR']) / 'debug'
+    binaries = Path(environment.get('DRIVE_TEST_BIN_DIR') or str(Path(environment['CARGO_TARGET_DIR']) / 'debug'))
+    assert binaries.resolve().is_relative_to(project), 'Fixture binaries must remain inside the project'
     checks, processes, logs = [], [], []
 
     def request(method, path, data=None, cookie=None, expected=(200,), headers=None, raw=None):
@@ -231,7 +234,130 @@ def main():
         request('DELETE', '/api/drive/item?' + urlencode({'scope': 'personal', 'path': 'target/partial.txt'}), cookie=first)
         request('DELETE', '/api/drive/item?' + urlencode({'scope': 'personal', 'path': 'album'}), cookie=first)
         revoked(no_op_share)
-        report = {'ok': True, 'http_checks': len(checks), 'windows_case_alias_exercised': case_alias, 'checks': checks}
+
+        def search(cookie, text, scope='personal', kind='all'):
+            return api('GET', '/api/drive/search?' + urlencode({'scope': scope, 'q': text, 'kind': kind}), cookie=cookie)
+
+        def archive(paths, cookie=first, scope='personal', expected=(200,)):
+            return request('GET', '/api/drive/archive?' + urlencode({'scope': scope, 'paths': json.dumps(paths)}), cookie=cookie, expected=expected)
+
+        def trash(cookie=first, scope='personal'):
+            return api('GET', '/api/drive/trash?' + urlencode({'scope': scope}), cookie=cookie)
+
+        mkdir(first, 'library/空目录')
+        mkdir(first, 'library/子目录')
+        unicode_path = 'library/子目录/声轨.wav'
+        original = b'UTF-8 path and ZIP content fixture'
+        upload(first, unicode_path, original)
+        upload(first, 'standalone.txt', b'separate selected item')
+        found = search(first, '声轨')
+        assert [item['rel_path'] for item in found['items']] == [unicode_path]
+        assert not found['truncated'] and found['scanned_entries'] > 0
+        assert search(first, '', kind='audio')['items'][0]['rel_path'] == unicode_path
+        assert search(second, '声轨')['items'] == []
+        assert search(first, 'shared', 'public')['items'][0]['rel_path'] == 'shared-target'
+        assert search(first, 'keep')['items'] == [], 'Recursive search must not follow an outside link'
+        api('GET', '/api/drive/search?q=private', expected=(401,))
+        _, packed = archive(['library', 'standalone.txt'])
+        with zipfile.ZipFile(io.BytesIO(packed)) as zipped:
+            assert zipped.testzip() is None
+            assert zipped.read(unicode_path) == original
+            assert zipped.read('standalone.txt') == b'separate selected item'
+            assert 'library/空目录/' in zipped.namelist()
+            assert all(item.compress_type == zipfile.ZIP_STORED for item in zipped.infolist())
+            assert all(not item.filename.startswith('/') and '..' not in item.filename.split('/') for item in zipped.infolist())
+        for paths in [['../sentinel/keep.txt'], ['/etc/passwd'], ['library', unicode_path], ['unsafe-tree'], ['redirect']]:
+            archive(paths, expected=(400, 403, 409))
+        archive(['private.txt'], cookie=second)
+        archive(['private.txt'], expected=(404,))
+        _, public_zip = archive(['shared-target'], scope='public')
+        with zipfile.ZipFile(io.BytesIO(public_zip)) as zipped:
+            assert zipped.read('shared-target/shared.txt') == b'public admin data'
+        api('GET', '/api/drive/trash?scope=public', cookie=first, expected=(403,))
+        request('DELETE', '/api/drive/trash?scope=public', cookie=first, expected=(403,))
+
+        token = share(first, unicode_path)
+        removed = api('DELETE', '/api/drive/item?' + urlencode({'path': 'library'}), cookie=first)
+        removed_id = removed['trash_id']
+        retained = trash()
+        retained_entry = next(item for item in retained['items'] if item['id'] == removed_id)
+        assert retained['retention_days'] == 7 and retained_entry['original_path'] == 'library'
+        assert retained_entry['is_dir'] and retained_entry['size'] == len(original)
+        assert retained_entry['expires_at'] - retained_entry['deleted_at'] == 7 * 24 * 60 * 60
+        assert removed_id not in {item['id'] for item in trash(second)['items']}
+        assert search(first, '声轨')['items'] == []
+        revoked(token)
+        hidden = f'.trash/{removed_id}/payload/子目录/声轨.wav'
+        for endpoint in ['files', 'download']:
+            request('GET', '/api/drive/' + endpoint + '?' + urlencode({'path': hidden}), cookie=first, expected=(403,))
+        archive([hidden], expected=(400, 403))
+        api('POST', '/api/applio/import', {'kind': 'audio', 'path': hidden}, first, expected=(400, 403))
+        api('POST', f'/api/drive/trash/{removed_id}/restore', {'scope': 'personal'}, second, expected=(404,))
+
+        # Restart only the fixture Drive to prove that recovery does not depend on its memory.
+        os.killpg(processes[0].pid, signal.SIGTERM)
+        processes[0].wait(timeout=10)
+        processes[0] = subprocess.Popen([str(binaries / 'open-service-drive')], cwd=project, env=environment,
+                                        stdout=logs[0], stderr=subprocess.STDOUT, start_new_session=True)
+        for _ in range(100):
+            try:
+                assert any(item['id'] == removed_id for item in trash()['items'])
+                break
+            except (OSError, AssertionError):
+                time.sleep(0.1)
+        else:
+            raise AssertionError('Trash did not survive the fixture Drive restart')
+        mkdir(first, 'library')
+        upload(first, 'library/existing.txt', b'keep collision target')
+        restored = api('POST', f'/api/drive/trash/{removed_id}/restore', {'scope': 'personal'}, first)
+        assert restored['rel_path'] == 'library(1)'
+        _, restored_bytes = request('GET', '/api/drive/download?' + urlencode({'path': restored['rel_path'] + '/子目录/声轨.wav'}), cookie=first)
+        assert restored_bytes == original
+        assert (user_root / 'library/existing.txt').read_bytes() == b'keep collision target'
+        revoked(token)
+        purge_id = api('DELETE', '/api/drive/item?path=standalone.txt', cookie=first)['trash_id']
+        retained_bytes = listing(first)['used_bytes']
+        request('DELETE', f'/api/drive/trash/{purge_id}?scope=personal', cookie=second, expected=(404,))
+        request('DELETE', f'/api/drive/trash/{purge_id}?scope=personal', cookie=first)
+        assert listing(first)['used_bytes'] < retained_bytes
+        assert purge_id not in {item['id'] for item in trash()['items']}
+        request('DELETE', '/api/drive/trash?scope=personal', cookie=first)
+        assert trash()['items'] == [] and (sentinel / 'keep.txt').read_text() == 'untouched'
+
+        scratch = '.applio-imports/' + str(uuid.uuid4())
+        used_before_scratch = listing(first)['used_bytes']
+        upload(first, scratch + '/temporary.txt', b'temporary import')
+        request('DELETE', '/api/drive/item?' + urlencode({'path': scratch}), cookie=first)
+        assert not (user_root / scratch).exists() and trash()['items'] == []
+        assert listing(first)['used_bytes'] == used_before_scratch
+        pending_scratch = '.applio-imports/' + str(uuid.uuid4())
+        pending = api('POST', '/api/drive/upload/init', {'scope': 'personal', 'target_dir': pending_scratch,
+                      'filename': 'unfinished.txt', 'total_size': 3, 'file_sha256': hashlib.sha256(b'abc').hexdigest()}, first)
+        request('PUT', f"/api/drive/upload/chunk/{pending['upload_id']}/0", cookie=first, raw=b'abc', headers={'Content-Type': 'application/octet-stream'})
+        request('DELETE', '/api/drive/item?' + urlencode({'path': pending_scratch}), cookie=first)
+        api('POST', '/api/drive/upload/complete/' + pending['upload_id'], cookie=first, expected=(404,))
+        assert not (user_root / pending_scratch).exists() and trash()['items'] == []
+        assert not (output / 'drive/chunks_tmp' / pending['upload_id']).exists()
+
+        # Closing a ZIP body must release its producer without holding the mutation lock.
+        sparse = user_root / 'cancel-archive.bin'
+        with sparse.open('wb') as file:
+            file.truncate(32 * 1024 * 1024)
+        connection = http.client.HTTPConnection('127.0.0.1', core_port, timeout=10)
+        try:
+            connection.request('GET', '/api/drive/archive?' + urlencode({'paths': json.dumps(['cancel-archive.bin'])}), headers={'Cookie': first})
+            response = connection.getresponse()
+            assert response.status == 200 and response.read(1024)
+        finally:
+            connection.close()
+        started = time.monotonic()
+        mkdir(first, 'after-archive-cancel')
+        assert time.monotonic() - started < 5, 'Aborted ZIP must not block uploads or mutations'
+        assert (sentinel / 'keep.txt').read_text() == 'untouched'
+        report = {'ok': True, 'http_checks': len(checks), 'windows_case_alias_exercised': case_alias,
+                  'recursive_search': True, 'zip_crc_utf8_empty_dirs': True, 'trash_restart_restore': True,
+                  'trash_quota_and_isolation': True, 'zip_disconnect_releases_lock': True,
+                  'import_scratch_not_trashed': True, 'interrupted_scratch_upload_cancelled': True, 'checks': checks}
         (output / 'report.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
         print(json.dumps({'ok': True, 'http_checks': len(checks), 'report': str(output / 'report.json')}))
     finally:

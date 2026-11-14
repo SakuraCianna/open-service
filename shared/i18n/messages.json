@@ -1,4 +1,72 @@
 {
+  "drive.trash_protected": {
+    "zh-CN": "请通过回收站管理这些文件",
+    "en": "Manage these files through Trash"
+  },
+  "drive.search_query_long": {
+    "zh-CN": "搜索内容最多 120 个字符",
+    "en": "Search text must not exceed 120 characters"
+  },
+  "drive.archive_paths_invalid": {
+    "zh-CN": "请选择 1 至 100 个有效文件或文件夹",
+    "en": "Choose 1 to 100 valid files or folders"
+  },
+  "drive.archive_paths_overlap": {
+    "zh-CN": "选择的路径重复或相互包含",
+    "en": "Selected paths overlap or have ambiguous names"
+  },
+  "drive.archive_too_large": {
+    "zh-CN": "打包最多 10000 项、32 层目录，请缩小范围",
+    "en": "Select at most 10000 entries within 32 directory levels"
+  },
+  "drive.archive_unsafe": {
+    "zh-CN": "包含链接或非普通文件，无法打包",
+    "en": "Links and special files cannot be archived"
+  },
+  "drive.archive_read_failed": {
+    "zh-CN": "文件发生变化或无法读取，请重试",
+    "en": "Files changed or could not be read. Please retry"
+  },
+  "drive.trash_invalid_id": {
+    "zh-CN": "回收站条目标识无效",
+    "en": "Invalid trash item ID"
+  },
+  "drive.trash_invalid_record": {
+    "zh-CN": "回收站条目不完整或已被修改，未执行操作",
+    "en": "This trash item is incomplete or has changed; no action was taken"
+  },
+  "drive.trash_upload_active": {
+    "zh-CN": "文件或目录仍有上传任务，请完成或取消上传后再删除",
+    "en": "Finish or cancel uploads before deleting this item"
+  },
+  "drive.trash_limit": {
+    "zh-CN": "回收站条目或目录内容超过处理上限",
+    "en": "The trash or directory exceeds the item limit"
+  },
+  "drive.trash_unavailable": {
+    "zh-CN": "回收站操作失败，请稍后重试",
+    "en": "The trash operation failed. Please try again"
+  },
+  "drive.trash_cleanup_incomplete": {
+    "zh-CN": "已保留回收站副本，原位置清理未完成",
+    "en": "A recoverable trash copy was kept, but the original could not be fully removed"
+  },
+  "drive.trash_not_found": {
+    "zh-CN": "回收站条目不存在",
+    "en": "Trash item not found"
+  },
+  "drive.trash_expired": {
+    "zh-CN": "回收站条目已超过保留期限",
+    "en": "This trash item has expired"
+  },
+  "drive.trash_public_forbidden": {
+    "zh-CN": "公共回收站仅管理员可用",
+    "en": "Only administrators can use public trash"
+  },
+  "drive.trash_unsafe_tree": {
+    "zh-CN": "目录包含链接或不支持的文件，未执行操作",
+    "en": "This directory contains links or unsupported files; no action was taken"
+  },
   "applio.import_path": {
     "zh-CN": "请选择自己网盘中的文件或文件夹",
     "en": "Choose a file or folder from your own Drive"
@@ -1204,8 +1272,24 @@
     "zh-CN": "复制文件到个人网盘"
   },
   "activity.drive_delete": {
-    "en": "Deleted a drive file",
-    "zh-CN": "删除了网盘文件"
+    "en": "Moved a drive file to Trash",
+    "zh-CN": "已将网盘文件移入回收站"
+  },
+  "activity.drive_restore": {
+    "en": "Restored a trashed file",
+    "zh-CN": "恢复了回收站文件"
+  },
+  "activity.drive_purge": {
+    "en": "Permanently deleted a trashed file",
+    "zh-CN": "永久删除了回收站文件"
+  },
+  "activity.drive_empty_trash": {
+    "en": "Emptied Trash",
+    "zh-CN": "清空了回收站"
+  },
+  "activity.drive_archive": {
+    "en": "Started a drive ZIP download",
+    "zh-CN": "开始打包下载网盘文件"
   },
   "activity.drive_upload_init": {
     "en": "Prepared a drive upload",

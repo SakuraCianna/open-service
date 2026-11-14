@@ -71,7 +71,7 @@ test('drive preview, selection, move and delete work in the production interface
     assert.equal(await realpath(runtime), runtime);
   }
   const profile = await mkdtemp(path.join(runtime, 'drive-experience-'));
-  const state = { user: userA, loggedOut: false, items: initialItems(), publicItems: [], writes: [], downloads: [], held: new Set(), slow: [], pdf: 'normal', pdfPending: [], moveFailure: '', deleteFailure: '' };
+  const state = { user: userA, loggedOut: false, items: initialItems(), publicItems: [], writes: [], downloads: [], held: new Set(), slow: [], pdf: 'normal', pdfPending: [], moveFailure: '', deleteFailure: '', searches: [], searchHeld: [], holdSearch: false, searchFailure: false, archives: [], trash: [], trashFailure: false, holdTrash: false, trashHeld: [], restoreFailure: false };
   const wav = silentWav();
   const pdf = fixturePdf();
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aWQAAAABJRU5ErkJggg==', 'base64');
@@ -88,11 +88,48 @@ test('drive preview, selection, move and delete work in the production interface
       if (url.pathname === '/api/auth/logout') { state.loggedOut = true; return json({ ok: true }); }
       if (url.pathname === '/api/auth/login') { state.user = userB; state.loggedOut = false; return json({ user: userB }); }
       if (url.pathname === '/api/drive/shares' || url.pathname === '/api/admin/users') return json([]);
+      if (url.pathname === '/api/downloader/tasks' && request.method === 'GET') return json([]);
+      if (url.pathname === '/api/drive/search') {
+        const scope = url.searchParams.get('scope'); const query = url.searchParams.get('q'); const kind = url.searchParams.get('kind');
+        state.searches.push({ scope, query, kind });
+        const candidates = scope === 'public' ? state.publicItems : state.user.id === 1 ? [...state.items, item('nested-song.wav', 100, false, 'Folder/nested-song.wav')] : [item('private-b.txt')];
+        const items = candidates.filter(file => file.name.toLowerCase().includes(query.toLowerCase()) && (kind === 'all' || kind === 'audio' && /\.wav$/.test(file.name) || kind === 'folder' && file.is_dir));
+        const result = { scope, query, items, truncated: query === 'nested', scanned_entries: candidates.length };
+        if (state.holdSearch) { hold(); state.searchHeld.push({ response, result }); return; }
+        if (state.searchFailure) return json({ error: 'Search unavailable' }, 503);
+        return json(result);
+      }
+      if (url.pathname === '/api/drive/archive') {
+        state.archives.push({ scope: url.searchParams.get('scope'), paths: JSON.parse(url.searchParams.get('paths')) });
+        response.writeHead(200, { 'Content-Type': 'application/zip', 'Content-Disposition': 'attachment; filename="files.zip"' });
+        return response.end(Buffer.from('504b0506000000000000000000000000000000000000', 'hex'));
+      }
+      if (url.pathname === '/api/drive/trash') {
+        if (request.method === 'DELETE') {
+          if (state.clearFailure) { state.trash = state.trash.slice(1); return json({ error: 'Some items are busy' }, 409); }
+          state.trash = []; return json({ ok: true });
+        }
+        if (state.holdTrash) { hold(); state.trashHeld.push({ response, result: { items: structuredClone(state.trash), retention_days: 7 } }); return; }
+        if (state.trashFailure) return json({ error: 'Trash temporarily unavailable' }, 503);
+        return json({ items: state.trash, retention_days: 7 });
+      }
+      if (url.pathname.startsWith('/api/drive/trash/')) {
+        const id = url.pathname.split('/')[4]; const entry = state.trash.find(file => file.id === id);
+        if (request.method === 'POST') {
+          assert.deepEqual(body, { scope: 'personal' });
+          if (state.restoreFailure) return json({ error: 'Restore temporarily unavailable' }, 409);
+          state.trash = state.trash.filter(file => file.id !== id);
+          const filename = 'move-a(1).txt'; const rel_path = 'Destination/' + filename;
+          state.items.push(item(filename, entry.size, entry.is_dir, rel_path));
+          return json({ ok: true, filename, rel_path });
+        }
+        state.trash = state.trash.filter(file => file.id !== id); return json({ ok: true });
+      }
       if (url.pathname === '/api/monitor/snapshot') return json({ timestamp: 0, services: [], active_tasks: [], system: { cpu_brand: 'Test', cpu_cores: 1, cpu_usage_pct: 0, mem_used_bytes: 1, mem_total_bytes: 2, disk_used_bytes: 1, disk_total_bytes: 2, gpu: { available: false } } });
       if (url.pathname === '/api/drive/files') {
         const current_path = url.searchParams.get('path') || '';
         const items = url.searchParams.get('scope') === 'public' ? state.publicItems : current_path === 'Folder' ? [item('inside.txt', 10, false, 'Folder/inside.txt')]
-          : current_path === 'Destination' ? [item('Nested', 0, true, 'Destination/Nested')]
+          : current_path === 'Destination' ? [item('Nested', 0, true, 'Destination/Nested'), ...state.items.filter(file => file.rel_path.startsWith('Destination/'))]
           : current_path ? [] : state.user.id === 1 ? state.items : [item('private-b.txt')];
         return json({ scope: url.searchParams.get('scope'), current_path, used_bytes: 1000, quota_bytes: 50 * 1024 ** 3, items });
       }
@@ -107,6 +144,8 @@ test('drive preview, selection, move and delete work in the production interface
       if (url.pathname === '/api/drive/item' && request.method === 'DELETE') {
         const name = url.searchParams.get('path');
         if (name === state.deleteFailure) return json({ error: 'File is temporarily busy' }, 409);
+        const entry = state.items.find(file => file.rel_path === name);
+        if (entry) state.trash.push({ id: 'trash-' + state.trash.length, name: entry.name, original_path: entry.rel_path, is_dir: entry.is_dir, size: entry.size, deleted_at: 1, expires_at: 604801 });
         state.items = state.items.filter((file) => file.rel_path !== name);
         return json({ ok: true });
       }
@@ -142,11 +181,12 @@ test('drive preview, selection, move and delete work in the production interface
       browser.stderr.on('data', (chunk) => { text += chunk; const match = text.match(/DevTools listening on (ws:\/\/\S+)/); if (match) { clearTimeout(timer); resolve(match[1]); } });
     });
     browserCdp = await connect(endpoint);
+    await browserCdp.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: profile });
     const targets = await (await fetch(new URL(endpoint).origin.replace('ws:', 'http:') + '/json/list')).json();
     page = await connect(targets.find((target) => target.type === 'page').webSocketDebuggerUrl);
     await page.send('Page.enable'); await page.send('Runtime.enable');
     await page.send('Emulation.setDeviceMetricsOverride', { width: 1360, height: 900, deviceScaleFactor: 1, mobile: false });
-    await page.send('Page.addScriptToEvaluateOnNewDocument', { source: `localStorage.setItem('open-service:locale','zh-CN');window.WebSocket=class{static OPEN=1;readyState=1;send(){}close(){}addEventListener(){}removeEventListener(){}};window.__previewFetches=[];const nativeFetch=window.fetch;window.fetch=(input,options)=>{if(String(input).includes('/api/drive/download')&&options?.signal)window.__previewFetches.push({url:String(input),signal:options.signal});return nativeFetch(input,options)};` });
+    await page.send('Page.addScriptToEvaluateOnNewDocument', { source: `localStorage.setItem('open-service:locale','zh-CN');window.WebSocket=class{static OPEN=1;readyState=1;send(){}close(){}addEventListener(){}removeEventListener(){}};window.__previewFetches=[];window.__driveFetches=[];const nativeFetch=window.fetch;window.fetch=(input,options)=>{if(String(input).includes('/api/drive/'))window.__driveFetches.push({url:String(input),signal:options?.signal});if(String(input).includes('/api/drive/download')&&options?.signal)window.__previewFetches.push({url:String(input),signal:options.signal});return nativeFetch(input,window.__ignoreSearchAbort&&String(input).includes('/api/drive/search')?{...options,signal:undefined}:options)};` });
     const evaluate = async (expression) => {
       const result = await page.send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true, userGesture: true });
       if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text);
@@ -171,11 +211,11 @@ test('drive preview, selection, move and delete work in the production interface
       const previousDocument = await evaluate('performance.timeOrigin');
       for (const response of state.held) response.destroy();
       state.slow = []; state.pdfPending = []; state.pdf = 'normal'; state.user = userA; state.loggedOut = false;
-      state.items = initialItems(); state.publicItems = []; state.writes = []; state.downloads = []; state.moveFailure = ''; state.deleteFailure = '';
+      state.items = initialItems(); state.publicItems = []; state.writes = []; state.downloads = []; state.moveFailure = ''; state.deleteFailure = ''; state.searches = []; state.searchHeld = []; state.holdSearch = false; state.searchFailure = false; state.archives = []; state.trash = []; state.holdTrash = false; state.trashHeld = []; state.trashFailure = false; state.restoreFailure = false; state.clearFailure = false;
       await page.send('Page.navigate', { url: origin });
       await waitFor(`performance.timeOrigin!==${previousDocument} && document.querySelector('[data-drive-select="move-a.txt"]')!==null`);
     };
-    const open = async (name) => { await clickText(name); await waitFor(`document.querySelector('${dialog} h3')?.textContent===${JSON.stringify(name)}`); };
+    const open = async (name) => { await waitFor(`[...document.querySelectorAll('button')].some(node=>node.textContent.trim()===${JSON.stringify(name)})`); await clickText(name); await waitFor(`document.querySelector('${dialog} h3')?.textContent===${JSON.stringify(name)}`); };
     const selected = (name) => `[data-drive-select="${name}"]`;
     const selectPair = async () => { await clickSelector(selected('move-a.txt')); await clickSelector(selected('move-b.txt')); await waitFor(`document.querySelector('[data-testid="drive-selection-toolbar"]')!==null`); };
     const toolbarAction = (word) => clickSelector(`[data-testid="drive-selection-toolbar"] button[aria-label*="${word}"]`);
@@ -202,7 +242,7 @@ test('drive preview, selection, move and delete work in the production interface
       await key('Escape');
       assert.equal(await evaluate(`document.querySelector('[role=menu]')===null&&document.activeElement.dataset.driveMore==='notes.txt'`), true);
       await key('ArrowDown'); await waitFor('document.querySelector("[role=menu]")!==null');
-      const point = await evaluate(`(()=>{const rect=document.querySelector('input[placeholder="搜索当前目录..."]').getBoundingClientRect();return{x:rect.left+rect.width/2,y:rect.top+rect.height/2}})()`);
+      const point = await evaluate(`(()=>{const rect=document.querySelector('[data-testid="drive-search"]').getBoundingClientRect();return{x:rect.left+rect.width/2,y:rect.top+rect.height/2}})()`);
       await page.send('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', clickCount: 1, ...point });
       await page.send('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', clickCount: 1, ...point });
       await waitFor('document.querySelector("[role=menu]")===null');
@@ -216,6 +256,7 @@ test('drive preview, selection, move and delete work in the production interface
       await key('End'); assert.equal(await evaluate('document.activeElement.dataset.driveAction'), 'delete');
       await key('Enter');
       await waitFor('document.querySelector("[data-testid=drive-delete-confirm]")!==null');
+      assert.match(await evaluate(`document.querySelector('[data-testid="drive-delete-confirm"]').innerText`), /7 天内可以恢复/);
       assert.equal(state.writes.length, 0);
       await key('Escape');
       assert.equal(await evaluate('document.activeElement.dataset.driveMore'), 'notes.txt');
@@ -223,7 +264,7 @@ test('drive preview, selection, move and delete work in the production interface
 
     await t.test('empty folders offer upload, searches show no matches, and friends cannot upload to the empty public area', async () => {
       await fresh();
-      await setInput('input[placeholder="搜索当前目录..."]', 'no-such-file');
+      await setInput('[data-testid="drive-search"]', 'no-such-file');
       await waitFor('document.querySelector("[data-testid=drive-empty-search]")!==null');
       assert.equal(await evaluate('document.querySelector("[data-testid=drive-empty-upload]")===null'), true);
       await clickText('清除搜索', '[data-testid="drive-empty-search"]');
@@ -249,9 +290,54 @@ test('drive preview, selection, move and delete work in the production interface
       assert.equal(await evaluate(`document.querySelector('[data-testid="drive-empty-upload"]')===null&&document.querySelector('input[type=file]')===null&&document.querySelector('[data-drive-more]')===null`), true);
     });
 
+    await t.test('recursive search debounces, filters by type, opens parent directories and retries failures', async () => {
+      await fresh(); await pause(400); assert.equal(state.searches.length, 0, 'An empty all-types query uses the normal listing');
+      await setInput('[data-testid="drive-search"]', 'n'); await pause(80); await setInput('[data-testid="drive-search"]', 'nes'); await pause(80); await setInput('[data-testid="drive-search"]', 'nested');
+      await waitFor(`document.querySelector('[data-drive-location="Folder/nested-song.wav"]')!==null`);
+      assert.deepEqual(state.searches, [{ scope: 'personal', query: 'nested', kind: 'all' }]);
+      assert.equal(await evaluate(`document.querySelector('[data-drive-location="Folder/nested-song.wav"]').parentElement.textContent.trim()`), 'Folder');
+      assert.equal(await evaluate(`document.body.innerText.includes('结果较多')`), true);
+      await clickSelector('[data-drive-more="Folder/nested-song.wav"]'); await waitFor(`document.querySelector('[role="menu"]')!==null`);
+      await clickSelector('[data-drive-action="move"]'); await waitFor(`document.querySelector('[data-testid="drive-move-picker"] [data-drive-target="Destination"]')!==null`);
+      assert.equal(await evaluate(`[...document.querySelectorAll('[data-testid="drive-move-picker"] button')].find(node=>node.textContent==='移动到这里').disabled`), false, 'A recursive result can move to the current root when its own parent differs');
+      await clickText('关闭', '[data-testid="drive-move-picker"]');
+      await clickSelector('[data-drive-location="Folder/nested-song.wav"]');
+      await waitFor(`document.querySelector('[data-drive-select="Folder/inside.txt"]')!==null`);
+      assert.equal(await evaluate(`document.querySelector('[data-testid="drive-search"]').value`), '');
+      await setInput('[data-testid="drive-search"]', ''); await clickSelector('[data-testid="drive-search-type"]');
+      await clickSelector('[role="option"][data-value="audio"]'); await waitFor(`document.querySelector('[data-drive-select="song.wav"]')!==null`);
+      assert.deepEqual(state.searches.at(-1), { scope: 'personal', query: '', kind: 'audio' });
+      assert.equal(await evaluate(`document.querySelector('[data-drive-select="notes.txt"]')===null`), true);
+      state.searchFailure = true; await setInput('[data-testid="drive-search"]', 'failure'); await waitFor(`document.querySelector('[role="alert"]')?.innerText.includes('Search unavailable')`);
+      state.searchFailure = false; await clickText('重试'); await waitFor(`document.querySelector('[data-testid="drive-empty-search"]')!==null`);
+    });
+
+    await t.test('scope changes discard delayed search responses even when fetch abort is ignored', async () => {
+      await fresh(); await evaluate('window.__ignoreSearchAbort=true'); state.holdSearch = true; await setInput('[data-testid="drive-search"]', 'nested');
+      for (const end = Date.now() + 12000; !state.searchHeld.length && Date.now() < end;) await pause(40);
+      assert.equal(state.searchHeld.length, 1); const previous = state.searchHeld.shift();
+      state.holdSearch = false; await clickText('公共目录'); await waitFor(`document.querySelector('[data-testid="drive-empty-upload"]')!==null`);
+      assert.equal(await evaluate(`document.querySelector('[data-testid="drive-search"]').value`), '');
+      assert.equal(await evaluate(`window.__driveFetches.find(item=>item.url.includes('/search?')).signal.aborted`), true);
+      if (!previous.response.destroyed) { previous.response.writeHead(200, { 'Content-Type': 'application/json' }); previous.response.end(JSON.stringify(previous.result)); }
+      await pause(100); assert.equal(await evaluate(`document.querySelector('[data-drive-location="Folder/nested-song.wav"]')===null`), true);
+      for (const locale of ['en', 'zh-CN']) { await clickSelector(`button[lang="${locale}"]`); await page.send('Emulation.setDeviceMetricsOverride', { width: 314, height: 740, deviceScaleFactor: 1, mobile: true }); assert.equal(await evaluate('document.documentElement.scrollWidth<=innerWidth'), true); }
+    });
+
+    await t.test('a delayed private search cannot reappear after another account signs in', async () => {
+      await fresh(); await evaluate('window.__ignoreSearchAbort=true'); state.holdSearch = true; await setInput('[data-testid="drive-search"]', 'nested');
+      for (const end = Date.now() + 12000; !state.searchHeld.length && Date.now() < end;) await pause(40);
+      assert.equal(state.searchHeld.length, 1); const previous = state.searchHeld.shift(); state.holdSearch = false;
+      await clickSelector('button[title="退出登录"]'); await waitFor('document.querySelector("input[type=email]")!==null');
+      await setInput('input[type=email]', userB.email); await setInput('input[type=password]', '123456'); await evaluate('document.querySelector("input[type=password]").form.requestSubmit()'); await waitFor(`document.querySelector('[data-drive-select="private-b.txt"]')!==null`);
+      assert.equal(await evaluate(`window.__driveFetches.find(item=>item.url.includes('/search?')).signal.aborted`), true);
+      if (!previous.response.destroyed) { previous.response.writeHead(200, { 'Content-Type': 'application/json' }); previous.response.end(JSON.stringify(previous.result)); }
+      await pause(100); assert.equal(await evaluate(`document.body.innerText.includes('nested-song.wav')`), false);
+    });
+
     await t.test('preview navigation uses the full directory and skips folders and unsupported files', async () => {
       await fresh();
-      await setInput('input[placeholder="搜索当前目录..."]', 'cover');
+      await setInput('[data-testid="drive-search"]', 'cover');
       await open(COVER);
       assert.equal(await evaluate(`document.activeElement.getAttribute('aria-label')`), '关闭');
       await key('Tab', 8);
@@ -343,7 +429,7 @@ test('drive preview, selection, move and delete work in the production interface
       await clickSelector('[data-drive-more="notes.txt"]'); await waitFor('document.querySelector("[role=menu]")!==null');
       await clickSelector('[data-drive-actions="notes.txt"] [data-drive-action=delete]');
       await waitFor('document.querySelector("[data-testid=drive-delete-confirm]")!==null');
-      await clickText('删除', '[data-testid="drive-delete-confirm"]');
+      await clickText('移到回收站', '[data-testid="drive-delete-confirm"]');
       await waitFor(`document.querySelector('[data-testid="drive-delete-confirm"]')===null&&document.querySelector('[data-drive-select="notes.txt"]')===null`);
       assert.deepEqual(state.writes.filter((entry) => entry.path === '/api/drive/item').map((entry) => entry.query.path), ['notes.txt']);
       assert.equal(await evaluate(`document.querySelector('${selected('move-a.txt')}').checked&&document.querySelector('${selected('move-b.txt')}').checked`), true, 'A row action must preserve selections which did not participate');
@@ -378,13 +464,105 @@ test('drive preview, selection, move and delete work in the production interface
     await t.test('partial delete preserves the failed selection and changing directories clears it', async () => {
       await fresh(); state.deleteFailure = 'move-b.txt'; await selectPair(); await toolbarAction('删除');
       await waitFor('document.querySelector("[data-testid=drive-delete-confirm]")!==null');
-      await clickText('删除', '[data-testid="drive-delete-confirm"]');
+      await clickText('移到回收站', '[data-testid="drive-delete-confirm"]');
       await waitFor('document.querySelector("[data-testid=drive-operation-results]")?.textContent.includes("File is temporarily busy")');
       assert.deepEqual(state.writes.filter((entry) => entry.path === '/api/drive/item').map((entry) => entry.query.path), ['move-a.txt', 'move-b.txt']);
       assert.equal(await evaluate(`document.querySelector('${selected('move-b.txt')}').checked`), true);
       await clickText('关闭', '[data-testid="drive-delete-confirm"]');
       await clickText('Folder'); await waitFor(`document.querySelector('[data-drive-select="Folder/inside.txt"]')!==null`);
       assert.equal(await evaluate('document.querySelector("[data-testid=drive-selection-toolbar]")===null'), true);
+    });
+
+    await t.test('a ZIP selection removes descendants of selected folders and retains similarly named siblings', async () => {
+      await fresh(); state.items.push(item('match', 0, true, 'parent/match'), item('match.wav', 10, false, 'parent/match/match.wav'), item('match-extra.wav', 10, false, 'parent/match-extra.wav'));
+      await setInput('[data-testid="drive-search"]', 'match'); await waitFor(`document.querySelector('[data-drive-select="parent/match/match.wav"]')!==null`);
+      await clickSelector('[data-testid="drive-select-all"]');
+      const zip = new URL(await evaluate(`document.querySelector('[data-testid="drive-archive-selected"]').href`));
+      assert.equal(zip.searchParams.get('scope'), 'personal');
+      assert.deepEqual(JSON.parse(zip.searchParams.get('paths')), ['parent/match', 'parent/match-extra.wav'], 'A folder covers only descendants below its complete root-relative path');
+    });
+
+    await t.test('folder and multiple-file ZIPs use native downloads; public friends can select without write controls', async () => {
+      await fresh();
+      const folder = new URL(await evaluate(`document.querySelector('a[aria-label="打包下载 Folder"]').href`));
+      assert.equal(folder.pathname, '/api/drive/archive'); assert.deepEqual(JSON.parse(folder.searchParams.get('paths')), ['Folder']);
+      await selectPair(); const zip = new URL(await evaluate(`document.querySelector('[data-testid="drive-archive-selected"]').href`));
+      assert.equal(zip.searchParams.get('scope'), 'personal'); assert.deepEqual(JSON.parse(zip.searchParams.get('paths')), ['move-a.txt', 'move-b.txt']);
+      const before = await evaluate('performance.timeOrigin'); await clickSelector('[data-testid="drive-archive-selected"]');
+      for (const end = Date.now() + 12000; !state.archives.length && Date.now() < end;) await pause(40);
+      assert.deepEqual(state.archives, [{ scope: 'personal', paths: ['move-a.txt', 'move-b.txt'] }]);
+      assert.equal(await evaluate('performance.timeOrigin'), before);
+      assert.equal(await evaluate(`window.__driveFetches.some(item=>item.url.includes('/archive?'))`), false, 'ZIP bytes must not be buffered through fetch');
+      await clickSelector(selected('move-b.txt')); assert.equal(new URL(await evaluate(`document.querySelector('[data-testid="drive-archive-selected"]').href`)).pathname, '/api/drive/download');
+      state.items = Array.from({ length: 101 }, (_, index) => item('batch-' + index + '.txt'));
+      await page.send('Page.reload', { ignoreCache: true }); await waitFor(`document.querySelector('[data-drive-select="batch-100.txt"]')!==null`); await clickSelector('[data-testid="drive-select-all"]');
+      assert.equal(await evaluate(`document.querySelector('[data-testid="drive-archive-selected"]').getAttribute('href')===null&&document.querySelector('[data-testid="drive-archive-selected"]').getAttribute('aria-disabled')==='true'&&document.querySelector('[data-testid="drive-archive-selected"]').title==='每次最多打包 100 项'`), true, 'Too many roots cannot produce an invalid archive link');
+      await clickSelector('button[title="退出登录"]'); await waitFor('document.querySelector("input[type=email]")!==null');
+      await setInput('input[type=email]', userB.email); await setInput('input[type=password]', '123456'); await evaluate('document.querySelector("input[type=password]").form.requestSubmit()'); await waitFor(`document.body.innerText.includes('private-b.txt')`);
+      state.publicItems = [item('public one.txt'), item('公共 & two.txt')]; await clickText('公共目录'); await waitFor(`document.querySelector('[data-drive-select="public one.txt"]')!==null`);
+      await clickSelector('[data-testid="drive-select-all"]');
+      assert.equal(await evaluate(`document.querySelector('[data-drive-more]')===null&&document.querySelector('[data-testid="drive-trash-tab"]')===null&&document.querySelector('[data-testid="drive-selection-toolbar"] button[aria-label*="移动"]')===null`), true);
+      const publicZip = new URL(await evaluate(`document.querySelector('[data-testid="drive-archive-selected"]').href`));
+      assert.deepEqual(JSON.parse(publicZip.searchParams.get('paths')), ['public one.txt', '公共 & two.txt']); assert.equal(publicZip.searchParams.get('scope'), 'public');
+      for (const locale of ['en', 'zh-CN']) { await clickSelector(`button[lang="${locale}"]`); await page.send('Emulation.setDeviceMetricsOverride', { width: 314, height: 740, deviceScaleFactor: 1, mobile: true }); assert.equal(await evaluate('document.documentElement.scrollWidth<=innerWidth'), true); }
+    });
+
+    await t.test('soft deletion and restore use the numbered result; permanent deletion always confirms', async () => {
+      await fresh(); await selectPair(); await toolbarAction('删除'); await waitFor(`document.querySelector('[data-testid="drive-delete-confirm"]')!==null`);
+      await clickText('移到回收站', '[data-testid="drive-delete-confirm"]'); await waitFor(`document.querySelector('[data-testid="drive-delete-confirm"]')===null`);
+      assert.equal(state.trash.length, 2);
+      await clickSelector('[data-testid="drive-trash-tab"]'); await waitFor(`document.querySelector('[data-trash-id="trash-0"]')!==null`);
+      assert.equal(await evaluate(`document.querySelector('[data-testid="drive-search"]')===null&&document.querySelector('input[type=file]')===null&&document.querySelector('[data-testid="drive-files"]')===null`), true);
+      state.restoreFailure = true; await clickSelector('[data-trash-restore="trash-0"]'); await waitFor(`document.body.innerText.includes('Restore temporarily unavailable')`);
+      assert.equal(state.trash.length, 2); state.restoreFailure = false; state.clearFailure = false; await clickSelector('[data-trash-restore="trash-0"]');
+      await waitFor(`document.querySelector('[data-drive-select="Destination/move-a(1).txt"]')!==null`);
+      assert.equal(await evaluate(`document.body.innerText.includes('已恢复 move-a(1).txt')`), true);
+      assert.deepEqual(state.writes.filter(entry => entry.path.endsWith('/restore')).map(entry => entry.body), [{ scope: 'personal' }, { scope: 'personal' }]);
+      await clickSelector('[data-testid="drive-trash-tab"]'); await waitFor(`document.querySelector('[data-trash-id="trash-1"]')!==null`);
+      const before = state.writes.length; await clickSelector('[data-trash-delete="trash-1"]'); await waitFor(`document.querySelector('[data-testid="drive-trash-confirm"]')!==null`);
+      await clickText('关闭', '[data-testid="drive-trash-confirm"]'); assert.equal(state.writes.length, before);
+      await clickSelector('[data-trash-delete="trash-1"]'); await waitFor(`document.querySelector('[data-testid="drive-trash-confirm"]')!==null`); await clickText('删除', '[data-testid="drive-trash-confirm"]');
+      await waitFor(`document.body.innerText.includes('回收站是空的')`); assert.equal(state.trash.length, 0);
+    });
+
+    await t.test('trash failures retry, clearing confirms, and late responses cannot return after leaving', async () => {
+      await fresh(); state.trash = [{ id: 'old', name: 'private-old.txt', original_path: 'deep/private-old.txt', is_dir: false, size: 10, deleted_at: 1, expires_at: 604801 }];
+      state.trashFailure = true; await clickSelector('[data-testid="drive-trash-tab"]'); await waitFor(`document.querySelector('[data-testid="drive-trash"] [role="alert"]')!==null`);
+      state.trashFailure = false; await clickText('重试', '[data-testid="drive-trash"] [role="alert"]'); await waitFor(`document.querySelector('[data-trash-id="old"]')!==null`);
+      for (const locale of ['en', 'zh-CN']) { await clickSelector(`button[lang="${locale}"]`); await page.send('Emulation.setDeviceMetricsOverride', { width: 314, height: 740, deviceScaleFactor: 1, mobile: true }); assert.equal(await evaluate(`document.documentElement.scrollWidth<=innerWidth&&document.querySelector('[data-testid="drive-trash"]').scrollWidth<=document.querySelector('[data-testid="drive-trash"]').clientWidth`), true); }
+      await clickSelector('[data-testid="drive-trash-clear"]'); await waitFor(`document.querySelector('[data-testid="drive-trash-confirm"]')!==null`); await clickText('关闭', '[data-testid="drive-trash-confirm"]'); assert.equal(state.trash.length, 1);
+      state.trash.push({ ...state.trash[0], id: 'busy', name: 'busy.txt', original_path: 'busy.txt' }); state.clearFailure = true;
+      await clickSelector('[data-testid="drive-trash-clear"]'); await waitFor(`document.querySelector('[data-testid="drive-trash-confirm"]')!==null`); await clickText('删除', '[data-testid="drive-trash-confirm"]');
+      await waitFor(`document.querySelector('[data-testid="drive-trash-confirm"] [role="alert"]')?.innerText.includes('Some items are busy')&&document.querySelector('[data-trash-id="old"]')===null&&document.querySelector('[data-trash-id="busy"]')!==null`);
+      state.clearFailure = false; await clickText('删除', '[data-testid="drive-trash-confirm"]'); await waitFor(`document.body.innerText.includes('回收站是空的')`); assert.equal(state.trash.length, 0);
+      await clickSelector('[data-testid="drive-files-tab"]'); await waitFor(`document.querySelector('[data-testid="drive-files"]')!==null`);
+      await evaluate(`(()=>{const previousFetch=window.fetch;window.fetch=(input,options)=>previousFetch(input,String(input).includes('/api/drive/trash')?{...options,signal:undefined}:options)})()`);
+      state.holdTrash = true; await clickSelector('[data-testid="drive-trash-tab"]');
+      for (const end = Date.now() + 12000; !state.trashHeld.length && Date.now() < end;) await pause(40);
+      assert.equal(state.trashHeld.length, 1); await clickSelector('[data-testid="drive-files-tab"]'); await waitFor(`document.querySelector('[data-testid="drive-files"]')!==null`);
+      for (const entry of state.trashHeld) if (!entry.response.destroyed) { entry.response.writeHead(200, { 'Content-Type': 'application/json' }); entry.response.end(JSON.stringify({ items: [{ id: 'late', name: 'late-private.txt', original_path: 'late-private.txt', size: 1, is_dir: false, expires_at: 604801, deleted_at: 1 }], retention_days: 7 })); }
+      await pause(100); assert.equal(await evaluate(`document.body.innerText.includes('late-private.txt')`), false);
+    });
+
+    await t.test('trash scope and account changes reject late private lists without relying on fetch abort', async () => {
+      await fresh(); state.trash = [{ id: 'private', name: 'private-trash.txt', original_path: 'private-trash.txt', is_dir: false, size: 1, deleted_at: 1, expires_at: 604801 }];
+      await evaluate(`(()=>{const previousFetch=window.fetch;window.fetch=(input,options)=>previousFetch(input,String(input).includes('/api/drive/trash')?{...options,signal:undefined}:options)})()`);
+      state.holdTrash = true; await clickSelector('[data-testid="drive-trash-tab"]');
+      for (const end = Date.now() + 12000; !state.trashHeld.length && Date.now() < end;) await pause(40);
+      assert.equal(state.trashHeld.length, 1); const privateList = state.trashHeld.shift();
+      state.holdTrash = false; state.trash = []; await clickText('公共目录'); await waitFor(`document.querySelector('[data-testid="drive-empty-upload"]')!==null`);
+      await clickSelector('[data-testid="drive-trash-tab"]'); await waitFor(`document.body.innerText.includes('回收站是空的')`);
+      assert.equal(privateList.response.destroyed, false); privateList.response.writeHead(200, { 'Content-Type': 'application/json' }); privateList.response.end(JSON.stringify(privateList.result));
+      await pause(100); assert.equal(await evaluate(`document.body.innerText.includes('private-trash.txt')`), false);
+      await clickSelector('[data-testid="drive-files-tab"]'); await waitFor(`document.querySelector('[data-testid="drive-files"]')!==null`); state.holdTrash = true; await clickSelector('[data-testid="drive-trash-tab"]');
+      for (const end = Date.now() + 12000; !state.trashHeld.length && Date.now() < end;) await pause(40);
+      assert.equal(state.trashHeld.length, 1); const oldAccountList = state.trashHeld.shift(); state.holdTrash = false;
+      await clickSelector('button[title="退出登录"]'); await waitFor('document.querySelector("input[type=email]")!==null');
+      await setInput('input[type=email]', userB.email); await setInput('input[type=password]', '123456'); await evaluate('document.querySelector("input[type=password]").form.requestSubmit()'); await waitFor(`document.querySelector('[data-drive-select="private-b.txt"]')!==null`);
+      assert.equal(oldAccountList.response.destroyed, false); oldAccountList.response.writeHead(200, { 'Content-Type': 'application/json' }); oldAccountList.response.end(JSON.stringify(privateList.result));
+      await pause(100); assert.equal(await evaluate(`document.querySelector('[data-testid="drive-trash"]')===null&&!document.body.innerText.includes('private-trash.txt')`), true);
+      await clickText('公共目录'); await waitFor(`document.querySelector('[data-testid="drive-empty-public"]')!==null`);
+      assert.equal(await evaluate(`document.querySelector('[data-testid="drive-trash-tab"]')===null`), true);
     });
 
     await t.test('logout aborts an open preview and the next account receives no previous selection or content', async () => {
