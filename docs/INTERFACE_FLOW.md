@@ -39,3 +39,11 @@
 2026-11-14 已实际执行：Docker 门户完整回归 52 项通过；最终放映室、邀请解析和双语资源的定向回归 15 项通过；静态错误词条与启动/文件边界 Python 回归 53 项通过；Applio 候选镜像的 UVR 单元与取消/边界检查 10 项通过。真实 Gradio 页面确认中文重名 WAV 已选中，拒绝伪造来源、穿越、缺失和链接输入，不启动分离，脚本异常为 0。桌面与 314/390px 截图已查看。未将这些检查记为新一轮 GPU 推理或训练测试。
 
 报告位于项目内 `target/interface-flow/reports/`，测试截图在其 `frontend-tests/` 和 `previews/` 子目录；这些产物不提交 Git。
+
+## 部署与清理
+
+从提交 `edd181d` 的 Git 快照构建发布镜像，更新现有 Core 为 `24e6c9ca9de6…`，Applio 正式标签指向 `000720b4b982…`。Applio 当时处于停止状态，下一次启动时 Core 会按镜像 ID 重建。Drive、Caddy、ConvertX、IT-Tools 的容器 ID 和镜像均保持不变。
+
+部署前后只读核对数据库结构和账号稳定字段摘要一致，3 个账号全部启用；实际 `.env` 哈希及 HTTPS `PUBLIC_BASE_URL` 保持不变。本地首页、新脚本和健康检查正常；通过公共 DNS 固定 `103.84.155.217` 并保留 TLS 主机名，最终 HTTP HEAD 检查首页、健康和新版入口脚本均为 200，未登录访问 auth/me、两工具及 Gradio 均为 401。另一个公网 IP 和 Docker 内直接访问固定 IP 的连接曾超时，不将本轮检查解释为带宽改善或网络稳定性保证。结果见 `target/interface-flow/public-head-after.txt`。
+
+已删除本次 3 个隔离测试容器、测试网络、工具镜像及候选镜像标签，正式镜像保留。测试临时目录递归清理由自动审批拒绝，仅返回 `blocked by policy`；目录未删除，可在不再需要截图和报告后手动清理 `target/interface-flow`。未对 Docker 做全局 prune，也未触及其他项目。
