@@ -1,182 +1,216 @@
-# Open-Service 架构与实现
+# 架构与接口
 
-本文记录当前代码实现。运行环境与实机验证状态见 [HANDOFF.md](HANDOFF.md)；公网入口由 Docker 中的 Caddy、Core 和 Drive 承载，Applio 已由真实 Core 启动并通过 HTTP/SSE GPU 工作流验证。ConvertX、IT-Tools 的自建镜像、独立验收和隔离真实 Core/Drive/门户联合验收均有报告。本轮 UVR 与中英文接入的源码、候选检查和生产部署分别记录，完成检查不等于已更新运行镜像。构建、测试及运行工具链均由容器提供。
+本文描述当前源码的职责、数据与接口契约。构建部署见 [运维](OPERATIONS.md)，测试入口见 [测试](TESTING.md)，当前交接状态和未完成事项见 [交接](HANDOFF.md)。不以历史镜像、截图或一次验收结果代替源码契约。
 
-## 1. 项目边界与职责
-
-项目根目录为 `F:\open-service`。业务文件、数据库及其辅助文件、任务暂存、命令工作目录和运行时缓存必须留在项目内。运行时路径由项目根锚定，检查每级目录并拒绝链接、Windows junction/reparse、盘符、UNC、ADS 和路径穿越。工具链与系统依赖由 Docker 镜像提供；Core 子命令的 HOME/config/cache/temp 和 Applio HOME 均指向项目工作区，Caddy 配置及数据也绑定项目目录。
-
-Core 与 Drive 分进程：Core 负责账号、服务调度、门户及业务 API；Drive 负责文件读写、配额、上传会话和分享。大文件传输与哈希按固定缓冲区流式处理，前端分块计算 SHA-256，避免整文件载入内存。
-
-## 2. 入口与目标部署
+## 运行结构
 
 ```mermaid
-flowchart TB
-    Browser[好友浏览器] --> Funnel[Tailscale Funnel HTTPS]
-    Funnel --> Caddy[Caddy 宿主机端口 21021]
-    Caddy --> Core[Core 容器端口 3000]
-    Core --> Drive[Drive 容器端口 3001]
-    Core --> Applio[按需 Applio 容器端口 7860]
-    Core --> ConvertX[ConvertX 容器端口 3000]
-    Core --> IT[IT-Tools 静态容器端口 8080]
-    Core --> Mail[QQ SMTP]
-    Core --> Docker[Docker CLI / 容器状态]
+flowchart LR
+    Browser[浏览器] --> Funnel[Tailscale Funnel HTTPS]
+    Funnel --> Caddy[Caddy :21021]
+    Caddy --> Core[Core :3000]
+    Core --> Drive[Drive :3001]
+    Core --> Applio[按需 Applio :7860]
+    Core --> ConvertX[ConvertX :3000]
+    Core --> IT[IT-Tools :8080]
+    Core --> SMTP[SMTP]
+    Core --> Docker[Docker socket]
     Drive --> Storage[项目 storage]
-    Applio --> Personal[当前用户 applio 工作区]
-    Applio -.只读.-> Public[公共模型与资源]
-    ConvertX --> Jobs[项目内按用户隔离的转换任务]
+    Applio --> Personal[当前用户工作区]
+    Applio -.只读.-> Public[公共模型池]
+    ConvertX --> Jobs[独立转换工作区]
 ```
 
-Caddy 统一反代至 Core，不直接分流 `/applio` 或向 Drive 注入身份。`/applio` 是原生应用入口，空闲时请求启动并在主区域嵌入应用；`/applio/gradio/*` 经 Core 校验后代理至 Applio，HTTP 与 WebSocket 使用同一入口。Caddy 拒绝内部接口路径。
+根 `docker-compose.yml` 维护 Caddy、Core、Drive、ConvertX 和 IT-Tools。Applio 由 Core 按当前占用者创建为独立容器，标签归属同一个 `open-service` Compose 项目；`core-managed` profile 只是受管声明，不能替代门户调度。所有应用的构建、测试和运行环境均由 Docker 提供。
 
-顶层 Compose 定义 Caddy、Core、Drive、ConvertX、IT-Tools；Applio 由 Core 根据占用者创建或复用。Core 与 Drive 通过内部 `core-drive` 网络通信，Core 与 ConvertX/IT-Tools 通过内部 `core-tools` 网络通信，子服务均不发布宿主机端口。Core 通过 Docker socket 调度 Applio；各 worker 不挂载 Docker socket、宿主机全盘或全部用户目录。
-
-动态 Applio 创建时设置 Compose 项目 `open-service` 和服务 `open-service-applio` 标签，本轮已由生产 Core 重建并核对生效，六个正式服务共用项目标签。顶层同名服务以未启用的 `core-managed` profile 声明，防止被孤儿清理误认；误用 profile 会直接退出并提示从门户启动。普通启动和工作区重建由 Core 处理，不能为归组把 Applio 放进 Core 容器或绕过个人挂载。
-
-宿主机 `21021` 由 Caddy 发布。Core 使用 `DRIVE_INTERNAL_URL`、`APPLIO_INTERNAL_URL`、`CONVERTX_INTERNAL_URL`、`IT_TOOLS_INTERNAL_URL` 访问容器服务名，浏览器始终访问门户同源地址。
-
-三个应用均从项目 `services/*/upstream` 的固定版本源码构建，保留许可与锁文件，不在构建时另取远程应用源码覆盖修改。Applio 初始提交为官方 3.7.1 的 `6f69726b140c615c8cc6831a7db8b7c5e48ba8af`；初始 224 个文件已核对，当前源码包含本项目适配。`Dockerfile.adapt` 在已有本项目镜像、依赖清单一致时快速复制源码及字体；依赖/系统包/Torch/CUDA 变化仍需完整构建。
-
-## 3. 账号、会话与邮件
-
-- 邮箱是唯一登录账号；管理员首次初始化来自环境配置，好友由管理员邀请创建。
-- 新好友初始密码固定为 `123456`，密码使用 Argon2 哈希；重复邀请已有邮箱返回 409，不重置其密码、配额或启用状态。登录生成随机会话 Token，数据库仅保存其 SHA-256；Cookie 为 HttpOnly，接口也支持 Bearer Token。
-- 会话有效期 7 天；鉴权从用户表读取当前角色、配额及启用状态，不仅信任会话中的旧快照。
-- 改密或找回使用 6 位邮箱验证码，10 分钟有效。成功改密在事务内消费验证码、撤销该账号全部会话与验证码，前端返回登录页。
-- SMTP 未配置或发信失败时，验证码接口返回错误并清理本次验证码，不返回调试验证码。邀请发信失败由管理界面明确显示，不应当作邮件已送达。
-- 监控与放映室 WebSocket 在握手阶段鉴权；房间身份取已认证账号，不接受查询参数伪造邮箱。
-
-本轮未修改实际 `.env` 或任何密钥。邮件中的门户地址来自 `PUBLIC_BASE_URL`；Compose 通过启动进程的环境覆盖使用 `https://mashiro.tail13585c.ts.net`，`manage.ps1 -PublicBaseUrl` 提供相同入口。Funnel 开启本身不会自动修改该配置。
-
-邀请及验证码邮件使用 `gateway/core/templates` 下的同源 HTML 模板，通过 `include_str!` 在生产发送与无发送预览中复用。动态字段统一 HTML 转义、门户链接只接受 HTTP(S)，纯文本 alternative 保留。模板使用 table 布局和内联样式，账号邮件直接展示邮箱、初始密码、50 GB 默认配额及登录按钮。邮件不请求外部字体，使用收件客户端可用的字体及系统后备字体；浏览器预览从项目加载字体，不能代表所有邮箱客户端的字体支持。
-
-主题、纯文本与 HTML 按操作时语言生成，邀请邮件与账号哈希复用同一初始密码值。中英文模板及假账号预览已验证，本轮未进行真实 SMTP 投递验证，也不为语言偏好增加数据库列。
-
-## 4. 网盘、上传及统一提交
-
-个人文件位于 `storage/users/<storage_dir>`；公共区为 `storage/public`，普通好友只读，管理员管理。默认好友配额 50 GB，管理界面允许 1–700 GB 整数配额。
-
-上传流程：
-
-1. 浏览器分块计算完整 SHA-256；取消或退出登录时停止后续读取和请求。
-2. `upload/init` 根据用户、区域、目标和内容识别上传会话，预留配额与最终文件名，并返回已完成分片。
-3. 8 MB 分片落入 Drive 的 `chunks_tmp`；会话、分片大小、归属和有效期均在服务端检查。
-4. `upload/complete` 流式合并并检查总字节数与 SHA-256，通过后提交最终文件。并发操作由存储及上传会话锁协调。
-5. 同名文件依次分配 `file(1).ext`、`file(2).ext`，不覆盖原文件；续传保留预留名称。
-
-媒体下载与工具箱先写 `storage/jobs_tmp/<job_id>`，再调用 Drive 的内部提交接口。Drive 统一处理目标路径、配额和重名规则；该接口不对公网代理开放。
-
-目录内容实时读取；列表中的个人已用容量使用按账号隔离的 2 秒展示缓存，并发请求复用一次扫描。Drive 文件变更会在写入前清缓存，外部进程直接写入最多等待缓存到期；所有配额检查和上传预留仍实时计算。网盘活动由 Core 在已鉴权代理收到成功响应后记录，失败、目录轮询和匿名分享不记录为好友操作；下载只记“开始下载”，不将响应头到达当成传输完成。Drive 不再向 Core 发送无鉴权回调。
-
-下载支持单段 HTTP Range、音视频内联响应和 MIME 类型。前端文本预览设置 Range 并对实际流读取设置 256 KiB 硬上限，即使服务端忽略 Range 也不整文件读取。目录请求使用取消与请求代次检查，上传完成不会覆盖当前正在浏览的其他目录。
-
-分享使用 `/s/<token>`，最长 7 天。`share_links` 保存 SHA-256 与文件版本；删除、重命名以及同路径文件替换会使旧链接失效。旧库缺少版本列时启动会补列，已有记录先校验内容再绑定版本。
-
-## 5. 放映室与后台任务
-
-放映室保存在 Core 内存中，房间号用于定位，邀请 Token 用于授权。房主获得 `/watch/<code>#invite=<token>` 邀请链接；受邀账号通过加入接口兑换成员资格。房间列表、详情、片源、切集及 WebSocket 都检查成员资格，普通成员不会取得房主邀请 Token。
-
-网盘片源由 Core 按片源所有者向 Drive 拉流并透传 Range。播放、暂停、进度、倍速和聊天通过 broadcast / WebSocket 同步；状态快照按经过时间推进播放位置。外部片源使用浏览器可访问的 HTTP(S) URL。
-
-媒体下载优先调用 yt-dlp，必要时尝试 Python 模块或直链回退；下载后由 FFprobe 校验真实音视频，再交 FFmpeg 转码。下载失败、伪装 HTML、转码失败或 Drive 拒绝提交均返回失败，不记录为成功产物。Node 26 为 yt-dlp 提供 JS 运行能力，无常驻 Node 服务。
-
-房间、成员资格、聊天、下载任务列表和最近活动目前使用内存结构，Core 重启后丢失；已经落盘的文件保留。下载站点实际兼容性与完整任务进度/取消仍需持续联调。
-
-## 6. 工具箱与门户交互
-
-工具箱源码按“格式转换、音频编辑、图片处理、数据工具”组织，默认格式转换；访问过的面板切换时保留状态，离开音频页暂停试听。ConvertX 和 IT-Tools 以同源 iframe 嵌入，页面离开/账号退出时卸载；局部健康探测失败提供手动重试，不自动刷新输入。布局遵循“避免不必要的辅助标签和说明，让布局本身发挥解释作用”。
-
-- 音频：Core 使用 FFmpeg 解码音频生成真实波形峰值，前端绘制波形、拖动边界或输入秒数裁剪。混音通过 Web Audio 双轨同步播放与 GainNode 调节音量，导出由 FFmpeg 执行。可选择现有个人音频，或复用 App 分片上传队列从电脑添加到 `applio/audios`；导出仍通过 Drive 提交。响度标准化使用 -16 LUFS。
-- 图片：浏览器 Canvas 完成 WebP / JPEG / PNG 转换、等比例缩小与画质调整，显示输出大小和前后对比滑块，不上传原图。JPEG 使用白色背景，导出不保留 EXIF；动图仅保存首帧。输入限制 50 MiB、6400 万像素。
-- 格式转换：ConvertX 保留上游服务端页面和五个引擎，提供 Word/PDF/Markdown、JPEG/PNG/WebP、MP4 压缩及常用音频转换，开放方向以服务 README 和真实样例为准。单文件 512 MiB、每任务最多 100 个文件、全局并发 2；压缩预设/分辨率/质量按任务保存。支持成功、部分成功、失败、取消与中断，不以子程序 exit 0 代替有效产物检查。
-- 数据工具：IT-Tools 编译入口明确导入 19 个工具目录，运行时配置只能在其中筛选。JSON 与 YAML/TOML/CSV、编码、时间戳、哈希、UUID/密码和 JWT 生成/解析/验签在浏览器执行；第一版 HS256、RS256 的密钥、算法和签名均验证，错误签名不显示成功。
-
-Core 在 `/toolbox/convert/`、`/toolbox/data/` 及其无尾斜杠入口执行门户权限检查，保留完整子路径转发；ConvertX 只接收 Core 注入的用户 ID 与安全单级目录名，页面/API 每次检查任务归属，无独立账号/Cookie/JWT。worker 唯一挂载为 `services/toolbox/convertx/data`→`/workspace`，SQLite/WAL、服务和各任务的 cwd/HOME/TMP/XDG/LibreOffice profile 均在其中，命令使用固定 argv、禁用 shell 与自由用户参数。输入/输出逐级拒绝链接与越界，产物以任务/文件 ID 访问。
-
-LibreOffice 固定运行同版本 `soffice.bin`，避开只检查硬编码 `/tmp` 的 oosplash 启动器；官方 `-env:OSL_SOCKET_PATH` 指向 `/workspace/.ipc/<全局任务ID>`，短目录 owner 记录绑定原任务 root，并检查祖先、链接和归属。HOME/TMP/profile 原布局保留，正常首启重启码 81 仅允许重试一次，其他错误不重试。只读非 root、118 字符用户目录、五个文档方向及 IPC 边界已单独回归。
-
-“保存到网盘”由 `toolbox_conversion.rs` 读取已归属产物元数据与流式下载，写 `storage/jobs_tmp` 后通过现有 Drive 提交，复用配额、同名与版本规则，不给 worker 挂整块网盘。转换和下载不依赖网盘写入；保存需同时通过 toolbox 与 drive 可用性检查。
-
-IT-Tools 是只读、非 root `101:101` Nginx 静态容器，唯一可写 `/tmp` 绑定项目 runtime 目录。`BASE_URL=/toolbox/data/` 与端口在镜像构建时渲染，不能只改运行时环境替换前缀。三份配置并行请求并各设 10 秒超时，失败回退且可手动重试；分包不自动 reload，PWA/SW 和统计关闭。内容与密钥只保留组件内存，不进入 URL/history/localStorage/sessionStorage；仅收藏等无内容偏好可以持久化。HTML/配置 `no-cache`，哈希资源/字体 immutable，gzip 与 Range 206 分别保持正确字节。
-
-JSON 的高级选项与 Schema 默认收起，输入区在手机首屏可见；真实门户 390px、iframe 314px 下无横向溢出，约 218px 输入高度可直接使用。真实浏览器已验证 JSON 切 tab 保留输入、退出卸载和换账号清空；门户、ConvertX、IT-Tools 共 9 个本地字体 face 均加载，276 个请求无公网依赖或脚本错误。
-
-旧 DocumentTools、DataTools、Core Python 六向转换接口和旧 Python 转换依赖已移除；文档和数据工具由 ConvertX、IT-Tools 承担。历史真实联合分别通过非文档 221、中文文档 133、最终 IT-Tools 代理 20 项 HTTP 检查，历史产物保留情况见交接文档。真实验收客户端的 DOCX/PDF 检查依赖只装入 Docker 测试工具镜像，不进入 Core 运行镜像。扫描 OCR、PDF→Word 未开放。
-
-门户的 Google Sans、Google Sans Code 与 Noto Sans SC 以项目内 OFL 字体子集按 unicode-range 加载，不请求在线字体服务；字体验证检查真实加载的 FontFace。桌面保留侧栏，窄屏改为折叠菜单。管理员服务卡依据 `runtime_kind`、`container_exists` 和真实 `running` 展示一个启停状态按钮：container 调用真实启停接口，builtin/native 切换服务可用状态；只有运行中的容器提供次级重启，普通好友不提供管理员操作。未知资源值显示 `—`。
-
-业务页面和工具箱子页按访问加载，加载失败有局部提示和刷新重试。Vite 构建预生成 `.br/.gz`；Core 的 `web_assets` 仅对静态路由协商压缩和缓存，HTML/SPA 为 `no-cache`，版本化 assets/WOFF2 为一年 immutable。API、Drive 下载及 Gradio 不经过该静态中间件；Range 保留原始字节。Docker 观测使用 2 秒共享缓存与并发合并，无运行中托管容器时跳过 `docker stats`，管理操作成功后使缓存失效；账号权限、启停开关与 GPU 占用仍实时读取数据库。
-
-## 7. Applio 与模型可见性
-
-Core 使用独占锁协调 `open-service-applio`。当前用户的 `applio` 工作区挂载到 `/workspace`，模型目录另挂 `/app/logs`，公共区挂 `/public:ro`，启动脚本与 bootstrap 只读挂载。切换占用用户时，容器绑定对应工作区；停止和闲置回收只释放运行时，不删除个人文件。
-
-镜像准备在生命周期锁之外执行，同一 Core 内合并重复构建；停止或新的启动请求使旧请求失效，构建结束后重新核对请求、账号和占用状态再创建容器。停止等待不会启动已取消的工作区，镜像准备可继续作为共享缓存。模型下载在短锁内核对所有者并绑定容器 ID，执行期间释放启停锁，避免长期阻塞停止或原生界面；同名容器被替换后，旧下载不会写入新工作区。
-
-`bootstrap.py` 将音频、输出、数据集、模型、Gradio 临时文件以及 Hugging Face、Torch、CUDA 等缓存重定向到个人工作区，并复用 Applio 原版 `model_download_pipeline`。下载解压在写入前检查成员路径与链接，返回模型路径还须位于个人模型目录。
-
-业务子命令使用工作区 `.runtime/work` 及受控目录别名，原生训练、推理、预处理、提取、TTS、模型合并及下载路径均接工作区校验。bootstrap 记录的可信链接与用户自建链接区分，公开池只读。Gradio 只允许返回个人 models/audios/outputs/datasets 与公共模型目录，不将整个工作区或 `.runtime/home` 加入 allowed_paths。原生运行时插件安装关闭，插件随镜像维护；管理模式不生成实时麦克风和 TensorBoard 的导航及页面。
-
-15 项校验官方 revision、大小和 SHA-256 的公共基础权重位于 `storage/public/applio_pretrained`，总计约 1.91 GB，供工作区只读复用，个人训练权重仍私有。批量取消使用任务事件，在当前音频处理结束后停止后续文件，不杀掉 Gradio 服务。
-
-HTTP 代理用请求读租约保护已验证工作区直到上游响应头到达，启停用写租约，短生命周期锁在网络等待前释放，SSE 响应体不占锁；长上传期间配置与取消可并行。代理保留压缩字节、Content-Length、Range 和外部重定向，不转发门户凭据。前端按容器 ID 与启动时间识别运行实例，暂时健康失败保留 iframe 输入。
-
-下载来源保存在 `applio/.downloaded_models.json`，内容绑定 SHA-256。模型条目包含 `origin`、`published`、`can_publish`、`model_id`；只有有来源记录且内容一致的下载模型可主动发布。训练、上传、来源未知或下载后被替换的模型保持私有。发布副本位于 `storage/public/applio_models/<storage_dir>/<model_id>`，发布者可以撤回；公共模型供其他用户只读使用。
-
-模型选择以 `scope:rel_path` 标识，避免个人和公共同名文件混淆。门户的“在 Applio 中使用”跳转原生界面，由用户在原生界面选择对应模型和索引。
-
-门户已移除轻量中置提取、变调工作台及其 `/api/applio/uvr`、`/api/applio/infer` 处理路由。侧栏直接连接原生 Applio，保留薄工具栏和折叠的模型共享入口；主动释放后不会被状态轮询重新启动。工作区初始化只建目录，不生成测试音频、虚构插件或全局当前用户文件。通用音频裁剪、混音与转格式由独立工具箱提供。
-
-UVR 通过原生 Plugins 页面接入，默认模型为清单固定 revision 的 anvuew BS-RoFormer ft1，约 195 MiB。模型及配置放公共池，只读复用；输出写当前用户的 `audios/uvr_vocals` 与 `audios/uvr_instrumentals`。`audio-separator==0.48.0` 运行在独立 `/app/.venv-uvr`，共享只读 RVC Torch/CUDA，新增包不覆盖 `/app/.venv`。构建核对锁文件和依赖 fingerprint；完整构建与增量构建复用同一安装脚本。
-
-隔离 CUDA 验收中，32 秒连续音乐片段在 RTX 4060 Laptop 上以默认 quality 模式完成，模型处理报告 27.983 秒、峰值已分配显存约 1.62 GiB；取消耗时 0.694 秒，之后 RVC 推理仍通过。输出音频、下载 Range、匿名访问拒绝及目录边界均有实际检查，来源和验证限制见 [Applio README](../services/applio/README.md)。
-
-## 8. 语言与消息
-
-统一偏好为 localStorage `open-service:locale` 与非敏感 Cookie `os_locale`，对外仅 `zh-CN`、`en`。Core 按有效 Cookie、`Accept-Language`、中文的顺序解析，每个请求进入 Tokio task-local 范围；客户端伪造的内部语言头不参与选择。Core 向 Drive、ConvertX、IT-Tools、Applio 的内部请求注入规范 `x-open-service-locale`，原 Cookie/Authorization 隔离保持。不存在可变的全局当前语言，也不修改业务库结构。
-
-`shared/i18n.rs` 与 `shared/i18n/messages.json` 为 Core/Drive 共用消息实现。错误保留 HTTP 状态和 `error`，增加稳定 `code/params`；成功通知、下载进度、监控活动、系统聊天和容器说明也携带相应代码/参数。后台保存可重译消息，监控缓存仅存运行观测，响应时按当前请求显示。上游 Drive 拒绝提交的错误代码和参数保留；技术详情、用户内容、路径、文件名和标识不改写。Core 的语言代理逻辑不缓冲或改写下载、Range、压缩及 SSE 的响应体。
-
-门户入口 `LocaleProvider` 包住整个 App，i18next 词条与后端 `api` namespace 在本地打包，覆盖未登录和公开分享页面。选择语言通过同文档事件及同源 `storage` 事件同步，不以语言重建 iframe、任务或工具组件；登录退出仍按原逻辑清理业务输入。
-
-ConvertX 以可信请求头渲染 SSR，与客户端共用本地消息目录。客户端只更新显式绑定的文字/属性；Core 错误目录内嵌 JSON 并转义 `<`，保存状态独立于轮询 DOM，失败后的重试清除旧通知。IT-Tools 复用 Vue i18n，外部 `zh-CN` 映射内部 `zh`，同时切换 Naive UI 的组件/日期语言；异步语言加载用代次检查保留最新偏好。
-
-Applio 静态显示使用 Gradio 6.20.0 的 I18nData 和固定哈希资源小补丁。后台 `Message` 是保留词条/格式参数的字符串，按 Gradio `session_hash` 隔离语言与已显示消息。普通输入和原始日志不参与自动匹配；动态模型/音频/数据集列表不由语言刷新恢复旧快照。版本与具体检查边界见 [语言契约](I18N_CONTRACT.md) 和 Applio 服务文档。
-
-## 9. 数据与代码索引
-
-| 数据 | 位置 / 结构 | 持久化内容 |
-| --- | --- | --- |
-| 主库 | `gateway/data/core.db`，SQLite WAL | `users`、`verification_codes`、`sessions`、`managed_services` |
-| 网盘库 | `services/drive/data/drive.db`，SQLite WAL | `upload_sessions`、`share_links`（含 `file_version`） |
-| 分片 | `services/drive/data/chunks_tmp` | 未完成上传，默认 24 小时有效 |
-| 暂存与缓存 | `storage/jobs_tmp`、`storage/runtime` | 任务产物、命令及 SQLite 临时文件和缓存 |
-| 模型来源与公开记录 | 个人 `.downloaded_models.json`、公共 `publication.json` | 下载哈希、发布者、来源路径与公开副本 |
-| ConvertX | `services/toolbox/convertx/data/service` 与 `users/<storage_dir>/jobs/<id>` | 独立任务库、输入/输出及任务运行时，不迁移 Core 主库 |
-| IT-Tools | `services/toolbox/it-tools/runtime` | Nginx PID/临时目录；用户工具内容不在服务端落盘 |
-| 房间与下载记录 | Core 内存 | 进程重启后清空 |
-
-数据库字段以两个入口文件的 `init_core_db` / `init_drive_db` 为准，避免在文档复制易失配的整份 SQL。
-
-| 代码 | 职责 |
+| 组件 | 职责与源码 |
 | --- | --- |
-| `gateway/core/src/main.rs` | 启动、账号、管理、代理、监控 WS |
-| `gateway/core/src/storage.rs` | 项目边界、运行时命令与 Drive 提交 |
-| `gateway/core/src/features.rs` | 放映室、下载、工具箱、原生 Applio 状态 |
-| `gateway/core/src/audio_preview.rs` | 音频波形生成与个人音频预览 |
-| `gateway/core/src/initial_password.rs` | 初始密码识别、首次改密和会话更新 |
-| `gateway/core/src/toolbox_proxy.rs`、`toolbox_conversion.rs` | 工具子路径鉴权代理、可信身份、转换结果保存到 Drive |
-| `tools/requirements-test-fixtures.txt`、`test_toolbox_integration.py` | 测试专用 DOCX/PDF 生成校验与真实工具联合检查 |
-| `gateway/core/templates/*`、`tools/preview-emails.mjs` | 生产邮件模板与不发送邮件的截图预览 |
-| `gateway/core/src/applio.rs`、`model_library.rs` | 独占容器调度、模型下载与公开 |
-| `services/applio/bootstrap.py` | 个人工作区绑定、下载来源与解压边界 |
-| `services/applio/upstream/tabs/plugins/installed/UVR`、`services/applio/uvr*` | 原生分离插件、独立 SDK 环境、默认模型固定清单 |
-| `shared/i18n.rs`、`shared/i18n/messages.json` | Core/Drive 请求语言范围与双语消息契约 |
-| `services/drive/src/main.rs` | 文件、上传、配额、分享与内部提交 |
-| `gateway/web/src/App.tsx`、`components/*` | 门户、网盘及各功能界面 |
-| `gateway/web/src/components/toolbox/*` | 音频、图片及第三方嵌入入口 |
-| `services/toolbox/{convertx,it-tools}/upstream`、各自 Dockerfile | 本地可编辑上游源码、适配与自建镜像 |
-| `gateway/web/src/fonts.css`、`gateway/web/public/fonts` | 本地 Google Sans / Noto Sans SC 子集及许可 |
-| `gateway/web/src/i18n`、各应用本地 i18n 模块 | 语言偏好同步、静态词条及状态重译 |
+| Core | Rust/Axum 门户、认证、服务开关、监控、放映室、媒体下载、子应用代理；`gateway/core/src` |
+| Drive | Rust/Axum 文件、分片、配额、分享与内部提交；`services/drive/src` |
+| 门户 | React 19、TypeScript、Tailwind CSS 4；`gateway/web/src` |
+| Applio | 本地适配的 3.7.1 源码、Gradio 6.20、RVC 与 UVR；`services/applio/upstream` |
+| ConvertX | 本地适配的 0.20.0 源码，Bun/Elysia 和转换引擎；`services/toolbox/convertx/upstream` |
+| IT-Tools | 本地适配的 Vue/Naive UI 静态应用；`services/toolbox/it-tools/upstream` |
+| 共享消息 | Core/Drive 的 `shared/i18n.rs`、`shared/i18n/messages.json` |
 
-当前为开发阶段，数据库不设强制备份审批流程；不因开发重启自动删除用户数据。完整 Linux 容器、NVIDIA GPU、真实网站下载及 SMTP 投递结果以实机验证记录为准。
+Caddy 只反代 Core，并拒绝 `/internal/*`、`/api/drive/internal/*`。浏览器始终使用门户同源地址；Core 在代理前鉴权并生成内部身份头，不采用浏览器伪造的身份或语言头，也不把门户 Cookie/Bearer 转发给 worker。
+
+只有 Caddy 发布宿主机端口，默认 `21021`。Core/Drive 通过内部 `core-drive` 网络通信，ConvertX/IT-Tools 通过内部 `core-tools` 网络通信；Applio 接入 `open-service-net`。只有 Core 挂 Docker socket，worker 不挂整块用户目录或宿主机全盘。Core 与 Drive 仍使用 `CorsLayer::permissive()`，不能将内部网络和具体路由鉴权描述为全站 CORS 白名单。
+
+## 代码与数据边界
+
+Core 的主要模块：
+
+- `main.rs`：AppState、账号、服务、路由及 Drive/Gradio 代理。
+- `storage.rs`：项目路径、受控命令环境、暂存及 Drive 单文件提交。
+- `features.rs`：放映室和媒体/音频操作；配套 `watch_subtitles.rs`、`download_jobs.rs`、`download_modes.rs`、`media_proxy.rs`。
+- `applio.rs`、`applio_import.rs`、`model_library.rs`：独占生命周期、文件导入与模型来源/公开规则。
+- `toolbox_proxy.rs`、`toolbox_conversion.rs`：子应用代理及转换产物回存。
+- `initial_password.rs`、`mail.rs`、`drive_activity.rs`、`monitor.rs`、`web_assets.rs`：首次改密、邮件、活动、监控与静态资源。
+
+Drive 由 `main.rs` 和 `import_directory.rs` 组成。Cargo workspace 当前仅包含 Core、Drive 两个二进制项目。Rust 工具链固定在 `rust-toolchain.toml`，依赖版本由各应用锁文件和镜像构建文件维护。
+
+宿主机持久化目录如下；容器内相应挂载路径由 Compose 和 Core 创建逻辑决定。
+
+| 项目路径 | 内容 |
+| --- | --- |
+| `gateway/data/core.db` | Core SQLite/WAL：账号、验证码、会话、服务开关及占用记录 |
+| `services/drive/data/drive.db` | Drive SQLite/WAL：上传会话、分享记录；同目录 `chunks_tmp` 保存分片 |
+| `storage/users/<storage_dir>` | 当前用户网盘；包含 `downloads` 与 `applio` |
+| `storage/users/<storage_dir>/applio` | `models`、`audios`、`outputs`、`datasets` 与 `.runtime` |
+| `storage/public` | 公共网盘及 `applio_models`、`applio_pretrained`、`uvr5_models` 资源池 |
+| `storage/jobs_tmp/<job_id>` | Core 处理和提交前的随机任务暂存 |
+| `services/toolbox/convertx/data` | `/workspace`：转换 SQLite、用户任务、输入、产物及运行时目录 |
+| `services/toolbox/it-tools/runtime` | IT-Tools 容器的唯一可写 `/tmp` 挂载 |
+| `target` | 忽略提交的隔离测试数据、报告与构建输出 |
+
+业务文件、数据库辅助文件、命令 cwd、HOME/TMP/XDG 及缓存必须留在项目或相应用户工作区。系统可执行文件和只读代码由镜像提供。路径入口拒绝穿越、绝对路径、盘符/UNC/ADS、非法文件名及用户链接/reparse；Applio bootstrap 登记的受控代码/公共资源链接单独校验，不据此允许用户自建链接。
+
+Core 的受管 FFmpeg/FFprobe 只接受固定本地协议/格式及独立 argv；下载 URL 经过 `media_proxy.rs` 的协议、目标地址和代理限制，不能将其当作任意本地读取或任意 shell 执行入口。ConvertX 同样使用固定命令表和参数，不提供自由 shell/FFmpeg 参数。
+
+### 持久化范围
+
+| 位置 | 当前保存的状态 | 重启语义 |
+| --- | --- | --- |
+| Core SQLite | `users`、`verification_codes`、`sessions`、`managed_services` | 保存账号、会话与服务设置；启动核对 Applio 实际运行状态 |
+| Drive SQLite/分片 | `upload_sessions`、`share_links`、已写分片 | 支持有效上传会话续传及分享；过期会话由清理逻辑回收 |
+| Core 内存 | 房间、邀请成员资格、聊天、下载任务/进度、最近活动、登录限流计数 | Core 重启丢失；已保存网盘文件保留 |
+| ConvertX SQLite | `jobs`、`file_names` | 重启把遗留排队/运行任务标为中断，不自动继续转换 |
+| 浏览器内存 | IT-Tools 内容与密钥、当前编辑输入、已访问 iframe | 工具页切换保留；退出、换账号或页面卸载清空 |
+
+没有 `audit_logs`、房间/下载任务持久化表，也没有 `users.must_change_password` 列。修改这些状态的持久化方式需要同步接口与重启语义。
+
+## 账号、会话与服务权限
+
+邮箱是唯一账号；管理员由环境初始化，好友由管理员邀请。新好友初始密码固定 `123456`，Argon2 哈希入库；重复邀请返回 409，不重置原密码、配额或启用状态。默认好友配额 50 GB，可由管理员设置为 1–700 GB。
+
+登录生成随机 32 字节 Token，`sessions` 只保存其 SHA-256。响应提供 Token，并设置有效期 7 天的 `os_session`：`Path=/; HttpOnly; SameSite=Lax`，`PUBLIC_BASE_URL` 为 HTTPS 时增加 `Secure`。接口同时接受 `Bearer`。鉴权每次联查当前用户角色、配额、启用状态与会话有效期。
+
+| 接口 | 行为 |
+| --- | --- |
+| `POST /api/auth/login`、`POST /api/auth/logout`、`GET /api/auth/me` | 登录、注销、当前账号 |
+| `POST /api/auth/initial-password` | 好友提交 `{new_password}`，只在当前密码仍为初始密码时接受；保留当前会话，撤销其它会话 |
+| `POST /api/auth/send-code`、`POST /api/auth/reset-password` | 随机 6 位大写字母/数字邮箱码，10 分钟有效；重置事务消费验证码并撤销该账号会话/验证码 |
+| `/api/admin/users*` | 管理员邀请、配额、启用状态及账号管理 |
+| `GET /api/services`、`POST /api/services/:id/acquire`、`.../release` | 服务状态、占用与释放 |
+| `POST /api/admin/services/:id/control` | 管理员控制服务 |
+| `GET /api/monitor/snapshot`、`GET /api/monitor/ws` | 受鉴权的监控快照与 WebSocket |
+
+登录及 `/auth/me` 根据当前密码是否仍匹配初始密码返回 `must_change_password`，门户显示不可跳过的改密弹窗。这是现有门户流程，并非全体业务 API 的独立首次改密中间件。初始改密要求新密码至少 6 字节且不同于 `123456`；邮箱验证码重置与首次改密的会话保留规则不同。
+
+普通好友使用服务需该服务启用；管理员沿用 `require_service` 的停用绕过规则。管理员管理入口和监控展示分离，非容器服务不显示虚构资源读数。放映室的邀请/播放控制另行检查；管理员可以关闭房间，但不据此取得房主的播放控制资格。
+
+邮件由 `gateway/core/templates` 与 `mail.rs` 生成主题、纯文本和 HTML；动态字段转义，链接只接受 HTTP(S)，登录地址来自 `PUBLIC_BASE_URL`。验证码发信失败会清理本次验证码并返回错误；邀请创建账号与邮件送达是不同结果。邮件采用客户端字体后备，不请求在线字体。
+
+## 网盘与统一提交
+
+所有网盘路由先经 Core 鉴权，再向 Drive 注入 `X-Auth-Email/Role/Storage-Dir/Quota-GB`。Drive 信任内部网络上的这些头；公开分享不注入个人身份。个人根目录由账号的 `storage_dir` 决定，公共区好友只读、管理员可写。
+
+| Drive 路径（`/api/drive` 前缀） | 契约 |
+| --- | --- |
+| `GET /files?scope=&path=`、`POST /mkdir` | 当前目录列表与新建目录 |
+| `POST /rename`、`POST /move`、`POST /copy` | 同级改名、同区域跨目录移动、复制到个人网盘 |
+| `DELETE /item?scope=&path=` | 删除文件/目录；参数在 query，不在 JSON body |
+| `POST /upload/init` | 校验用户/目标/内容，预留配额和实际名称，返回已完成分片 |
+| `PUT /upload/chunk/:upload_id/:chunk_index` | 按上传会话归属、索引与大小写入分片 |
+| `POST /upload/complete/:upload_id` | 流式合并，核对大小和 SHA-256，提交最终文件 |
+| `GET /download?scope=&path=&inline=1` | 流式下载/内联预览，支持单段 HTTP Range |
+| `GET/POST /shares`、`DELETE /shares/:token` | 管理本人分享 |
+| `POST /internal/commit`、`POST /internal/commit-directory` | Core 内部提交；Core/Caddy 不向门户开放 |
+
+分片默认 8 MiB。浏览器分块计算完整 SHA-256；Drive 会话预留最终名称，续传不重新抢名。同名按 `file(1).ext`、`file(2).ext` 分配，不覆盖旧文件。配额计算包含有效上传预留；列表容量展示另用按账号隔离的 2 秒缓存，不用于放行配额。
+
+移动提交 `{scope, paths, target_dir}`，先拒绝父子重叠、含糊别名、移入自身和活动上传源，再逐项处理，返回 `succeeded/failed/results`；不是整批事务。Linux 优先无覆盖 `renameat2`，Windows Docker bind 不支持相关 flags 时使用独占目标树回退，失败撤回新目标；若完整目标已发布但源清理失败，保留完整目标并明确返回冲突，不冒充成功。移动前撤销相关分享，失败也不会恢复已撤销链接。
+
+分享仅针对单文件，入口 `/s/<token>`，匿名 API 为 `/api/public/share/:token/{info,download}`，有效期最多 7 天。分享保存内容 SHA-256 与文件版本，删除、改名、移动或同路径替换后旧链接失效；旧库 `file_version` 为空时先核对内容再绑定版本。Drive 启动仅为兼容旧库补可空的版本列。
+
+Core 媒体处理与 ConvertX 保存先写 `storage/jobs_tmp`，由 Drive 统一检查配额和命名。网盘活动只在已鉴权代理成功响应后记录；目录轮询、失败和匿名分享不计为好友操作，“开始下载”不代表完整传输成功。文本预览的实际读取硬上限为 256 KiB；PDF、音视频和图片走各自预览组件。当前搜索只筛选当前目录；没有回收站、递归搜索或 ZIP 打包接口，删除仍是物理删除。
+
+## 受邀放映室
+
+房间、授权成员、连接、播放快照与聊天存于 Core 内存。房间号仅用于定位；首次加入必须持有房主链接中的邀请 Token，已经授权的成员可用房间号再入。链接为 `/watch/<code>#invite=<token>`，只规范化房间号大小写，不能改写 Token；仅房主取得邀请链接。
+
+| 接口 | 行为 |
+| --- | --- |
+| `GET/POST /api/watch/rooms` | 成员可见列表/创建房间 |
+| `GET/DELETE /api/watch/rooms/:code` | 成员详情/房主或管理员关闭房间 |
+| `POST .../:code/join`、`POST .../:code/video` | 邀请兑换资格/切换片源 |
+| `GET .../:code/stream`、`GET /api/watch/ws/:code` | 受成员检查的视频流和同步连接 |
+| `PATCH .../:code/settings` | 房主设置 `{host_only}` |
+| `GET/PUT .../:code/subtitles` | 同目录字幕候选/提交 `{media_revision,path}`，`null` 关闭字幕 |
+| `GET .../:code/subtitle?revision=&subtitle_revision=` | 当前字幕 WebVTT；旧媒体或字幕版本返回 409 |
+
+新房间默认共同控制。仅房主模式限制成员的播放、暂停、跳转、倍速、换片与字幕选择；聊天、音量、全屏仍可用。房间详情、片源/字幕、WebSocket 与流媒体均验证账号和成员资格；Drive 片源及字幕按片源实际所有者访问，不按观看者拼路径。
+
+前端短暂断线保留视频节点与本地进度，以指数退避和抖动重连，最大约 30 秒；新连接快照重新对齐，离线操作不补发。离房、换账号、401/403/404 终止旧连接，迟到响应和旧媒体版本不能覆盖新房间。不能跨 Core 重启恢复房间。
+
+字幕只支持 Drive 视频同目录 UTF-8（可带 BOM）的 SRT/VTT，最大 2 MiB，SRT 在 Core 转 WebVTT。切片或关闭字幕清除旧轨道，不自动选择、不取外部字幕、不读取 MKV 内嵌字幕；视频解码能力仍取决于浏览器，字幕功能不提供视频转码。
+
+## 媒体下载与音频处理
+
+`GET/POST /api/downloader/tasks` 列表/建任务，`DELETE /api/downloader/tasks/:id` 请求取消；普通好友只见自己任务，管理员可管理全部任务。每人最多 4 个活动任务、全局队列最多 32 个、实际并发 2。
+
+默认 `audio_original` 选择最佳可用音轨，FFmpeg `-c:a copy` 保留音频编码和码率，按编码选容器（如 AAC/ALAC→M4A、Opus→Opus、MP3→MP3）；容器和元数据可能变化，不承诺整个文件逐字节相同。显式 MP3 才使用 128/192/256/320 kbps。模式白名单为 `audio_original`、`wav_applio`、`flac`、`mp4_best` 与四档 `mp3_*k`。WAV 进入 `applio/audios`，其余进入 `downloads`；格式卡不展示内部目录标签。
+
+yt-dlp 负责网页解析并读取受控进度行，失败时按代码支持的条件尝试模块或直链回退；FFprobe 检查真实媒体，FFmpeg 做封装/转码，再提交 Drive。Node 是 yt-dlp 的 JS 运行时，不是常驻应用服务。
+
+任务 `status` 为 `queued/running/cancelling/cancelled/completed/error`，`phase` 区分解析、下载、转换及保存。响应包含下载字节、可选总量/百分比/速度/ETA、可取消状态和稳定消息代码。未知总量不伪造百分比，字节下载完仍需转换/保存；只有 Drive 提交后才完成。保存阶段不可取消，返回 409；取消中/已取消重复请求返回当前状态。运行子命令具有独立进程组，取消需结束并回收自己的子进程与任务暂存，不能将清理失败报告为已成功取消。
+
+`POST /api/toolbox/media` 提供受控 FFmpeg 音频处理，`GET /api/toolbox/audio/preview` 生成真实波形峰值。门户支持波形选区、双轨预听和 −16 LUFS 响度处理；导出创建新文件并展示 Drive 实际返回的名称。工具箱及 Applio 音频初始为空，刷新候选不自动选第一项。
+
+## 工具箱子应用
+
+门户顺序为格式转换、音频编辑、图片处理、数据工具。ConvertX 和 IT-Tools 分别嵌入 `/toolbox/convert/` 与 `/toolbox/data/`，由 Core 的 `toolbox_proxy.rs` 统一鉴权；`/api/toolbox/apps` 提供可用性。访问过的面板切换时保留 iframe 和输入，离开门户/换号卸载，局部失败提供手动重试。嵌入页按剩余高度伸缩，仅 iframe 内滚动；音频/图片使用单一面板滚动区域。
+
+ConvertX 接收 Core 注入的用户 ID 和安全 `storage_dir`，没有独立账号或 job Cookie。每个任务显式 ID，同时检查用户 ID、目录、文件归属；命令、输入、输出和 SQLite 均留在唯一 `/workspace` 挂载。运行进程降权为 UID/GID 1000，根文件系统只读。取消终止自身命令组；命令上限 15 分钟，不以 exit 0 代替非空有效产物检查。任务全局并发 2，单任务文件依次处理；单文件 512 MiB、每任务最多 100 个文件，目录不会自动过期。
+
+开放方向为 DOC/DOCX→PDF、DOCX→Markdown、Markdown→DOCX/PDF、PDF→Markdown，JPEG/PNG/WebP 互转/压缩、MP4 压缩及 WAV/MP3/FLAC/M4A 互转。五个引擎为 LibreOffice、Pandoc、MarkItDown、ImageMagick、FFmpeg；扫描 OCR、PDF→Word 和归档转换未开放。Markdown 文档输出不读取本地/远程图片；DOCX 校验 ZIP 和外部引用，图片只处理首帧。LibreOffice 使用同安装的 `soffice.bin` 与挂载内短 IPC 目录，profile 首次退出码 81 仅重试一次。
+
+结果页向 `POST /api/toolbox/convert/save` 提交 `{job_id,file_id}`。Core 经内部元数据/下载端点核验归属、流式拉取，再走 Drive 提交；worker 不挂整块网盘，转换/下载与“保存到网盘”是独立动作。保存同时要求 toolbox 与 drive 可用。
+
+IT-Tools 编译入口仅导入 19 个工具目录，覆盖 JSON/CSV/YAML/TOML、编码、时间戳、哈希、UUID/密码及 JWT 等；配置只能在编译集合内筛选。复用 Vue i18n/Naive UI，以非 root Nginx 静态容器运行，只读根、唯一可写 runtime 挂载；配置和 HTML `no-cache`，哈希资源/字体长期缓存。输入与密钥只在组件内存，不进入 URL、history 或浏览器持久存储；收藏等无内容偏好可保留。PWA、Service Worker 和统计关闭。
+
+门户图片工具在 Canvas 内转换/等比缩小并做前后对比，不上传原图；JPEG 白底、导出移除 EXIF、动图只处理首帧。限制为 50 MiB、6400 万像素。原有自写文档/数据页面与旧 Core 文档转换接口已经移除，不与两个子应用并存。
+
+## Applio 独占工作区与导入
+
+`GET /api/applio/workspace` 返回所有者、运行实例、原生入口与模型列表；`POST /api/applio/runtime` 控制申请/释放。门户空闲首次进入自动申请一次，主动释放后不被轮询重新拉起。状态按容器 ID 与启动时间识别，暂时健康异常保留 iframe；新窗口入口仍为门户 `/applio`，以保留文件桥接。
+
+Core 创建的五个挂载固定为当前用户 `applio`→`/workspace`、其 `models`→`/app/logs`、公共池→`/public:ro`、启动脚本与 bootstrap 只读挂载。切换用户重建运行时，不更改文件归属。镜像准备不长期持有生命周期锁；停止/新申请使旧请求失效，构建完成后重验账号和占用。原生 HTTP/SSE/WS 代理先核对所有者；请求读租约保护到上游响应头，SSE 响应体不持有启停锁。模型下载绑定已检查的容器 ID，旧请求不能借同名容器写入新工作区。
+
+闲置回收默认 30 分钟，依据服务活动时间；回收前检查实际训练/推理标记，状态无法确认时保留运行工坊。停止只释放容器，不删除个人文件。bootstrap 将代码目录别名、Gradio 临时目录和 Hugging Face/Torch/CUDA 等缓存绑定到 `.runtime`，运行时插件安装关闭，实时变声和 TensorBoard 页面不建立。Gradio 结果白名单只含业务目录，不暴露整个 `.runtime/home`。
+
+`POST /api/applio/import` 接收 `{kind,path}`，path 是本人网盘相对路径；kind 为 `voice-model/index/audio/dataset/batch-input`，后两者必须是目录。无需启动 GPU 容器即可准备导入，须同时具备 Applio 和 Drive 使用权限。
+
+| 原生目标 | 输入及落点 |
+| --- | --- |
+| 声音模型 | PTH/ONNX→`applio/models`，拒绝 G_/D_ 训练检查点 |
+| 索引 | INDEX→`applio/models` |
+| 单个音频 | 音频→`applio/audios` |
+| 融合 A / B | 两个独立 PTH 目标→`applio/models` |
+| 批处理目录 | 音频目录→`applio/audios` |
+| 训练数据集 | 音频目录→`applio/datasets` |
+
+电脑导入复用现有分片上传，先写本人 `.applio-imports/<请求ID>`，经相同导入流程后清理本次临时副本。Core 用不跟随链接的目录描述符把源快照到 `jobs_tmp`，整树预检音频扩展名与 FFprobe 真实音轨，拒绝混入文档、伪音频、真实视频和链接；内嵌封面允许。最多 4096 个条目、32 层，至少一个音频；校验完整后才由 Drive 在个人锁及配额检查下发布，已有正确落点可校验后直接使用。
+
+返回 `ok/kind/rel_path/path/is_dir/file_count/size`；`rel_path` 是包含重名编号的实际网盘路径，`path` 是 `/workspace/...`。支持 WAV、MP3、FLAC、Ogg、Opus、M4A、MP4、AAC、ALAC、WMA、AIFF、WebM、AC3 音频容器。目录保留层级；批处理递归输出避开原输入并编号避重，训练按顶层数字目录保留 speaker ID，其余归默认 speaker。
+
+原生控件仍是 Gradio Dropdown/Textbox 等，只修实体边线、外层圆角裁切和空库提示。固定七目标通过 `open-service:pick-file` / `file-picked` / `file-selected` 交接；两端校验同源、真实父子窗口、请求 ID 和目标，原生确认对应字段回填后才关闭。取消/账号/运行实例变化使旧请求失效，失败可重新选择；选文件不会启动训练或推理。
+
+### 模型与 UVR
+
+模型下载复用原版下载器；`applio/.downloaded_models.json` 记录来源并绑定内容 SHA-256。`POST /api/applio/models/{download,publish,unpublish}` 维护模型；只有来源记录与当前内容一致的个人下载模型可由本人公开。训练、上传、来源未知或已改动模型仍私有；公开副本在 `storage/public/applio_models/<storage_dir>/<model_id>`，发布者可撤回。公共与个人同名条目用 `scope:rel_path` 区分。解压在写入前检查成员路径和链接。
+
+公共基础资源池 `applio_pretrained` 以固定 revision、大小和 SHA-256 校验，供工作区只读复用。UVR 插件随本地源码镜像提供，默认模型为清单固定的 anvuew BS-RoFormer ft1；权重、配置和来源在 `uvr5_models`。`audio-separator` 在独立 `.venv-uvr` 中执行，共享只读 RVC Torch/CUDA，不覆盖 RVC 包清单。输出进入个人 `audios/uvr_vocals` 与 `audios/uvr_instrumentals`。门户音频送入 UVR 使用同源、请求 ID 和原生确认桥，不自动开始分离。
+
+## 语言、控件与静态资源
+
+对外语言只有 `zh-CN`、`en`。浏览器按有效的保存偏好、`os_locale` Cookie、浏览器语言、中文顺序选择；localStorage 键为 `open-service:locale`，同文档用 `CustomEvent('open-service:locale')`、同源跨文档用 `storage` 同步。语言跨账号保留，文件、密钥和编辑输入仍按退出/换号逻辑清空；语言不作为任务、iframe 或组件的重建 key。
+
+Core 请求语言只取有效 Cookie、`Accept-Language` 和中文回退，覆盖客户端伪造的 `x-open-service-locale` 后向 worker 注入。Core/Drive 使用请求 task-local，后台保存稳定代码/参数；API 保留 HTTP 状态与原业务字段，错误增加 `code/params`，通知使用对应 `*_code/*_params`，技术细节放 `detail`。用户内容、路径、ID、邮箱、原始引擎日志不翻译。
+
+门户复用 i18next 和共享后端消息目录重译已有结果。Applio 使用原生 Gradio I18nData 与按 session 隔离的后台消息；固定 6.20 前端资源经过版本/哈希精确补丁，未知资源拒绝构建。ConvertX 复用服务器/浏览器词条和显式 `data-i18n*` 更新，不替换输入 DOM；IT-Tools 的外部 `zh-CN` 映射内部 `zh`，语言异步加载按代次生效，Naive UI 同步 locale。
+
+门户共享 `Select` 自绘 listbox，通过 Portal 避免滚动容器裁切，提供键盘、焦点和窄屏定位；隐藏原生 select 只兼容表单。功能页及工具箱子页按需加载，局部加载失败提供恢复入口；服务管理仅管理员可见，监控使用紧凑状态行。
+
+Google Sans、Google Sans Code、Noto Sans SC 字体子集由项目内资源提供。Vite 预生成 Brotli/Gzip；`web_assets.rs` 对静态路由协商压缩，HTML/SPA `no-cache`、哈希 assets/WOFF2 一年 immutable，Range 保留原始字节；API、Drive 和 Gradio 不进入该静态改写。Docker 观测使用 2 秒共享缓存并合并并发请求，管理操作使缓存失效；用户权限、服务开关和占用仍实时读取。
