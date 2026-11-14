@@ -1,5 +1,5 @@
 ﻿param(
-    [ValidateSet("up", "run", "down", "status", "funnel", "build", "build-web", "test", "test-web", "test-rust", "test-python", "update-applio", "download-uvr-model")]
+    [ValidateSet("up", "run", "down", "status", "funnel", "build", "build-web", "test", "test-web", "test-rust", "test-python", "test-drive", "update-applio", "download-uvr-model")]
     [string]$Action = "status",
     [string]$ApplioImage = "open-service-applio:3.7.1",
     [string]$PublicBaseUrl
@@ -186,6 +186,7 @@ switch ($Action) {
     "test-web" { Invoke-ToolTests @('test-web') }
     "test-rust" { Invoke-ToolTests @('test-rust') }
     "test-python" { Invoke-ToolTests @('test-python') }
+    "test-drive" { Invoke-ToolTests @('test-drive') }
     "download-uvr-model" { Download-UvrModel }
     "down" {
         Write-Host "==> 停止 Open-Service 容器编排栈..." -ForegroundColor Yellow

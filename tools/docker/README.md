@@ -8,7 +8,9 @@
 .\manage.ps1 test-web
 .\manage.ps1 test-rust
 .\manage.ps1 test-python
-# 顺序运行以上三组测试
+# 真实 Core/Drive 隔离 HTTP 流程
+.\manage.ps1 test-drive
+# 顺序运行 test-web、test-rust、test-python
 .\manage.ps1 test
 ```
 
@@ -16,7 +18,9 @@
 
 测试使用独立的 `docker-compose.tools.yml` 和工具镜像，包含 Node 26.13.1、Rust 1.99.1、Chromium、FFmpeg，以及项目内的 Python 文档转换环境。源码按白名单装入镜像，不读取项目 `.env`，不挂载用户文件、数据库、Docker socket 或本机依赖。每次测试的输出都在 `target/docker-tools/<测试名>-<随机值>`，浏览器使用本地模拟 API；测试不会访问真实账号。
 
-`test-web` 先在容器内执行 TypeScript/Vite 构建，再跑工具函数和三组浏览器回归。产物位于该次测试的 `dist`，不会覆盖部署中的前端。`test-rust` 执行 `cargo test --workspace --locked`；`test-python` 执行 Applio bootstrap 与文档转换测试。测试镜像内的 Chromium launcher 使用 `--no-sandbox`，仅用于这些没有业务挂载的一次性测试容器。
+`test-web` 先在容器内执行 TypeScript/Vite 构建，再跑工具函数、双语资源及浏览器回归。产物位于该次测试的 `dist`，不会覆盖部署中的前端。`test-rust` 执行 `cargo test --workspace --locked`；`test-python` 执行 Applio bootstrap 与文档转换测试。测试镜像内的 Chromium launcher 使用 `--no-sandbox`，仅用于这些没有业务挂载的一次性测试容器。
+
+`test-web` 也包含网盘多选、移动、删除确认和预览专项。`test-drive` 编译并启动工具容器内的真实 Core/Drive，仅使用隔离账号和 `target` 下的数据库/文件；不挂载实际 `.env`，SMTP 未配置，结束时关闭服务进程。其编译产物位于临时容器，验证范围见 [网盘基础体验](../../docs/DRIVE_EXPERIENCE.md)。
 
 生产启动仍使用主编排；以下命令会启动服务：
 
