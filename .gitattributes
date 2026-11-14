@@ -5,3 +5,6 @@ Caddyfile text eol=lf
 *.ps1 text eol=crlf
 *.bat text eol=crlf
 *.cmd text eol=crlf
+services/applio/upstream/** linguist-vendored
+services/toolbox/convertx/upstream/** linguist-vendored
+services/toolbox/it-tools/upstream/** linguist-vendored
