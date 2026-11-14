@@ -1,3 +1,4 @@
+import { tr, msg, apiMessage, displayMessage, useLocale } from "../i18n";
 import React, { useEffect, useState } from 'react';
 import { DownloadCloud, Music, Video, Mic2, RefreshCw, FolderOpen } from 'lucide-react';
 
@@ -7,8 +8,10 @@ interface ExtractTask {
   url: string;
   format_mode: string;
   target_folder: string;
-  status: 'running' | 'completed' | 'error';
+  status: 'queued' | 'running' | 'completed' | 'error';
   progress_msg: string;
+  progress_code?: string;
+  progress_params?: Record<string, unknown>;
   output_file: string | null;
   created_at: number;
 }
@@ -19,6 +22,7 @@ interface Props {
 }
 
 export const DownloaderView: React.FC<Props> = ({ notify, onOpenDriveFolder }) => {
+  useLocale();
   const [url, setUrl] = useState('');
   const [formatMode, setFormatMode] = useState<
     'wav_applio' | 'mp3_320k' | 'flac' | 'mp4_best'
@@ -53,11 +57,11 @@ export const DownloaderView: React.FC<Props> = ({ notify, onOpenDriveFolder }) =
       });
       const data = await res.json();
       if (!res.ok) {
-        throw new Error(data.error || '提交下载任务失败');
+        throw new Error(apiMessage(data) || msg("downloader.text_fc2c7ae8c4"));
       }
       setUrl('');
       loadTasks();
-      notify('ok', '已添加下载任务，完成后将直接存入你的网盘');
+      notify('ok', msg("downloader.text_75563edb68"));
     } catch (err: any) {
       notify('err', err.message);
     } finally {
@@ -70,12 +74,8 @@ export const DownloaderView: React.FC<Props> = ({ notify, onOpenDriveFolder }) =
       <div className="bg-white rounded-3xl border border-[#E1E3E1] p-6 space-y-5">
         <div>
           <h2 className="text-lg font-medium text-[#1F1F1F] flex items-center gap-2">
-            <DownloadCloud className="w-5 h-5 text-[#0B57D0]" />
-            媒体下载
-          </h2>
-          <p className="text-xs text-[#444746] mt-1">
-            输入 B站、YouTube、音乐网页链接或音视频直链，直接下载并转码保存到你的网盘目录中。
-          </p>
+            <DownloadCloud className="w-5 h-5 text-[#0B57D0]" />{tr("downloader.text_098aee1357")}</h2>
+          <p className="text-xs text-[#444746] mt-1">{tr("downloader.text_b47af8ec49")}</p>
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-4">
@@ -90,12 +90,8 @@ export const DownloaderView: React.FC<Props> = ({ notify, onOpenDriveFolder }) =
               }`}
             >
               <div className="flex items-center gap-2 text-xs font-medium text-[#041E49]">
-                <Mic2 className="w-4 h-4 text-[#0B57D0]" />
-                WAV 音频 (存入 Applio)
-              </div>
-              <p className="text-[11px] text-[#444746] mt-1">
-                保存至 <code className="font-mono-google">applio/audios</code>，方便做人声分离
-              </p>
+                <Mic2 className="w-4 h-4 text-[#0B57D0]" />{tr("downloader.text_966a6457df")}</div>
+              <p className="text-[11px] text-[#444746] mt-1">{tr("downloader.text_9b9c6bd9a5")}{' '}<code className="font-mono-google">applio/audios</code>{tr("downloader.text_e668f286c1")}</p>
             </button>
 
             <button
@@ -108,11 +104,8 @@ export const DownloaderView: React.FC<Props> = ({ notify, onOpenDriveFolder }) =
               }`}
             >
               <div className="flex items-center gap-2 text-xs font-medium text-[#1F1F1F]">
-                <Music className="w-4 h-4 text-[#0B57D0]" />
-                MP3 音频 (320kbps)
-              </div>
-              <p className="text-[11px] text-[#444746] mt-1">
-                提取音频保存至网盘 <code className="font-mono-google">downloads/</code>
+                <Music className="w-4 h-4 text-[#0B57D0]" />{tr("downloader.text_9f80a21487")}</div>
+              <p className="text-[11px] text-[#444746] mt-1">{tr("downloader.text_fe91be586e")}{' '}<code className="font-mono-google">downloads/</code>
               </p>
             </button>
 
@@ -126,11 +119,8 @@ export const DownloaderView: React.FC<Props> = ({ notify, onOpenDriveFolder }) =
               }`}
             >
               <div className="flex items-center gap-2 text-xs font-medium text-[#1F1F1F]">
-                <Music className="w-4 h-4 text-[#34A853]" />
-                FLAC 无损音频
-              </div>
-              <p className="text-[11px] text-[#444746] mt-1">
-                保存至网盘 <code className="font-mono-google">downloads/</code>
+                <Music className="w-4 h-4 text-[#34A853]" />{tr("downloader.text_bede0a4fba")}</div>
+              <p className="text-[11px] text-[#444746] mt-1">{tr("downloader.text_ecbcb64e05")}{' '}<code className="font-mono-google">downloads/</code>
               </p>
             </button>
 
@@ -144,12 +134,8 @@ export const DownloaderView: React.FC<Props> = ({ notify, onOpenDriveFolder }) =
               }`}
             >
               <div className="flex items-center gap-2 text-xs font-medium text-[#1F1F1F]">
-                <Video className="w-4 h-4 text-[#EA4335]" />
-                MP4 视频
-              </div>
-              <p className="text-[11px] text-[#444746] mt-1">
-                保存至 <code className="font-mono-google">downloads/</code>，可在放映室直接播放
-              </p>
+                <Video className="w-4 h-4 text-[#EA4335]" />{tr("downloader.text_ab5c34012d")}</div>
+              <p className="text-[11px] text-[#444746] mt-1">{tr("downloader.text_9b9c6bd9a5")}{' '}<code className="font-mono-google">downloads/</code>{tr("downloader.text_fc4cb66858")}</p>
             </button>
           </div>
 
@@ -159,7 +145,7 @@ export const DownloaderView: React.FC<Props> = ({ notify, onOpenDriveFolder }) =
               required
               value={url}
               onChange={(e) => setUrl(e.target.value)}
-              placeholder="输入视频网页链接或媒体直链 (https://...)"
+              placeholder={tr("downloader.text_074007364e")}
               className="flex-1 px-4 py-3 rounded-full border border-[#747775]/50 focus:border-[#0B57D0] outline-none text-sm"
             />
             <button
@@ -167,7 +153,7 @@ export const DownloaderView: React.FC<Props> = ({ notify, onOpenDriveFolder }) =
               disabled={submitting}
               className="px-6 py-3 rounded-full bg-[#0B57D0] hover:bg-[#0842A0] text-white text-xs font-medium shrink-0 cursor-pointer"
             >
-              {submitting ? '正在提交...' : '开始下载'}
+              {submitting ? tr("downloader.text_c86ead96a8") : tr("downloader.text_541961415c")}
             </button>
           </div>
         </form>
@@ -176,18 +162,16 @@ export const DownloaderView: React.FC<Props> = ({ notify, onOpenDriveFolder }) =
       {/* 任务列表 */}
       <div className="bg-white rounded-3xl border border-[#E1E3E1] p-6 space-y-4">
         <div className="flex items-center justify-between">
-          <h3 className="text-base font-medium text-[#1F1F1F]">下载记录</h3>
+          <h3 className="text-base font-medium text-[#1F1F1F]">{tr("downloader.text_2f3104ef7d")}</h3>
           <button
             onClick={loadTasks}
             className="text-xs text-[#0B57D0] inline-flex items-center gap-1 hover:underline cursor-pointer"
           >
-            <RefreshCw className="w-3.5 h-3.5" />
-            刷新
-          </button>
+            <RefreshCw className="w-3.5 h-3.5" />{tr("downloader.text_aee8874341")}</button>
         </div>
 
         {tasks.length === 0 ? (
-          <div className="py-10 text-center text-xs text-[#747775]">暂无下载记录</div>
+          <div className="py-10 text-center text-xs text-[#747775]">{tr("downloader.text_c5cd70380d")}</div>
         ) : (
           <div className="space-y-3">
             {tasks.map((t) => (
@@ -206,19 +190,18 @@ export const DownloaderView: React.FC<Props> = ({ notify, onOpenDriveFolder }) =
                           : 'bg-[#D3E3FD] text-[#041E49]'
                       }`}
                     >
-                      {t.status === 'completed' ? '已完成' : t.status === 'error' ? '失败' : '进行中'}
+                      {t.status === 'completed' ? tr("downloader.text_f28461bb49") : t.status === 'error' ? tr("downloader.text_28384d7afd") : t.status === 'queued' ? tr("downloader.text_d6f766f2ad") : tr("downloader.text_dc9591e56d")}
                     </span>
                     <span className="font-mono-google text-[#444746] truncate">{t.url}</span>
                   </div>
-                  <div className="text-xs text-[#1F1F1F]">{t.progress_msg}</div>
+                  <div className="text-xs text-[#1F1F1F]">{displayMessage(apiMessage(t, 'progress'))}</div>
                 </div>
 
                 <button
                   onClick={() => onOpenDriveFolder(t.target_folder)}
                   className="px-4 py-2 rounded-full bg-white border border-[#E1E3E1] hover:bg-[#F0F4F9] text-xs font-medium inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
                 >
-                  <FolderOpen className="w-3.5 h-3.5 text-[#0B57D0]" />
-                  打开目录 ({t.target_folder})
+                  <FolderOpen className="w-3.5 h-3.5 text-[#0B57D0]" />{tr("downloader.text_17135ca56a")}{t.target_folder})
                 </button>
               </div>
             ))}

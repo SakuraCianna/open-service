@@ -1,4 +1,10 @@
+@import "./fonts.css";
 @import "tailwindcss";
+
+@theme {
+  --font-sans: 'Google Sans', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: 'Google Sans Code', 'Noto Sans SC', ui-monospace, monospace;
+}
 
 :root {
   --md-sys-color-primary: #0b57d0;
@@ -15,13 +21,14 @@
 }
 
 body {
-  font-family: 'Google Sans', 'Google Sans Text', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif;
+  font-family: var(--font-sans);
+  font-optical-sizing: auto;
   background-color: var(--md-sys-color-surface);
   color: #1f1f1f;
 }
 
 .font-mono-google {
-  font-family: 'Google Sans Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-family: var(--font-mono);
 }
 
 /* Google Material 3 滚动条美化 */

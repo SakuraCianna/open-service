@@ -1,0 +1,19 @@
+.git
+.env
+.env.*
+!.env.example
+target
+**/node_modules
+**/dist
+**/__pycache__
+**/*.pyc
+**/data
+storage
+services/toolbox/it-tools/runtime
+tools/.venv-docs
+tools/yt-dlp
+# Upstream source assets may legitimately use these directory names.
+!services/applio/upstream/**/data
+!services/applio/upstream/**/data/**
+!services/applio/upstream/**/dist
+!services/applio/upstream/**/dist/**

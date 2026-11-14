@@ -30,6 +30,8 @@ export interface SystemMetrics {
 export interface ContainerLiveStats {
   running: boolean;
   status_text: string;
+  status_code?: string;
+  status_params?: Record<string, unknown>;
   cpu_pct: string;
   mem_usage: string;
   net_io: string;
@@ -47,12 +49,16 @@ export interface ServiceStatusView {
   occupied_since: number | null;
   last_active_at: number | null;
   container: ContainerLiveStats;
+  runtime_kind?: 'builtin' | 'native' | 'container';
+  container_exists?: boolean;
 }
 
 export interface ActiveTaskInfo {
   email: string;
   service_id: string;
   task: string;
+  task_code?: string;
+  task_params?: Record<string, unknown>;
   updated_at: number;
 }
 

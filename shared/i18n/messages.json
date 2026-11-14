@@ -1,0 +1,1554 @@
+{
+  "request.invalid": {
+    "zh-CN": "请求参数无效",
+    "en": "Invalid request parameters"
+  },
+  "request.forbidden": {
+    "zh-CN": "无权执行此操作",
+    "en": "You do not have permission to do this"
+  },
+  "request.not_found": {
+    "zh-CN": "请求的内容不存在",
+    "en": "The requested item was not found"
+  },
+  "request.conflict": {
+    "zh-CN": "操作冲突，请稍后重试",
+    "en": "This operation conflicts with another change. Try again shortly"
+  },
+  "request.too_large": {
+    "zh-CN": "请求内容超出限制",
+    "en": "The request exceeds the size limit"
+  },
+  "request.busy": {
+    "zh-CN": "操作过于频繁，请稍后再试",
+    "en": "Too many requests. Try again shortly"
+  },
+  "request.failed": {
+    "zh-CN": "操作失败，请稍后重试",
+    "en": "The operation failed. Try again shortly"
+  },
+  "request.endpoint_missing": {
+    "zh-CN": "接口不存在",
+    "en": "This endpoint does not exist"
+  },
+  "request.action_unknown": {
+    "zh-CN": "未知操作",
+    "en": "Unknown action"
+  },
+  "request.process_unknown": {
+    "zh-CN": "未知处理操作",
+    "en": "Unknown processing action"
+  },
+  "request.control_unknown": {
+    "zh-CN": "未知控制动作",
+    "en": "Unknown control action"
+  },
+  "request.portal_required": {
+    "zh-CN": "请从门户内提交操作",
+    "en": "Submit this action from the portal"
+  },
+  "service.unavailable": {
+    "zh-CN": "服务暂时不可用，请稍后重试",
+    "en": "The service is temporarily unavailable. Try again shortly"
+  },
+  "service.disabled": {
+    "zh-CN": "此服务已由管理员停用",
+    "en": "This service has been disabled by the administrator"
+  },
+  "service.missing": {
+    "zh-CN": "子服务不存在",
+    "en": "The service was not found"
+  },
+  "service.state_unknown": {
+    "zh-CN": "无法确认服务状态",
+    "en": "Unable to check the service status"
+  },
+  "service.not_owned": {
+    "zh-CN": "你当前并未占用该服务",
+    "en": "You are not currently using this service"
+  },
+  "service.closed": {
+    "zh-CN": "{{service}} 当前已被管理员关闭",
+    "en": "{{service}} has been disabled by the administrator"
+  },
+  "service.ready": {
+    "zh-CN": "{{service}} 已就绪",
+    "en": "{{service}} is ready"
+  },
+  "service.occupied": {
+    "zh-CN": "当前好友 {{email}} 正在使用 {{service}}（最近活跃于 {{minutes}} 分钟前，闲置满 {{timeout}} 分钟将自动释放显存）",
+    "en": "{{email}} is using {{service}} (last active {{minutes}} minutes ago; GPU memory is released after {{timeout}} idle minutes)"
+  },
+  "service.released": {
+    "zh-CN": "已释放服务占用并关闭容器回收显存",
+    "en": "The service has been released and its container stopped to free GPU memory"
+  },
+  "service.controlled": {
+    "zh-CN": "容器操作已完成",
+    "en": "The container action is complete"
+  },
+  "auth.required": {
+    "zh-CN": "请先登录账号",
+    "en": "Sign in to continue"
+  },
+  "auth.gateway_missing": {
+    "zh-CN": "未登录或网关凭证缺失",
+    "en": "Sign in again. The gateway credentials are missing"
+  },
+  "auth.identity_invalid": {
+    "zh-CN": "无效的网关身份信息",
+    "en": "Invalid gateway identity"
+  },
+  "auth.session_invalid": {
+    "zh-CN": "登录会话无效或已退出",
+    "en": "Your session is invalid or you have signed out"
+  },
+  "auth.session_expired": {
+    "zh-CN": "会话已过期或账号已被禁用",
+    "en": "Your session has expired or your account has been disabled"
+  },
+  "auth.credentials_invalid": {
+    "zh-CN": "邮箱账号或密码错误",
+    "en": "Incorrect email or password"
+  },
+  "auth.account_missing": {
+    "zh-CN": "该邮箱尚未在系统中开通账号",
+    "en": "No account has been created for this email"
+  },
+  "auth.account_disabled": {
+    "zh-CN": "该邮箱账号已被禁用",
+    "en": "This email account has been disabled"
+  },
+  "auth.account_suspended": {
+    "zh-CN": "该账号已被管理员停用",
+    "en": "This account has been disabled by the administrator"
+  },
+  "auth.admin_required": {
+    "zh-CN": "仅唯一管理员可执行此操作",
+    "en": "Only the administrator can do this"
+  },
+  "auth.email_invalid": {
+    "zh-CN": "请输入合法的好友邮箱地址",
+    "en": "Enter a valid email address for your friend"
+  },
+  "auth.password_short": {
+    "zh-CN": "新密码长度不能少于 6 个字符",
+    "en": "The new password must contain at least 6 characters"
+  },
+  "auth.code_invalid": {
+    "zh-CN": "6 位验证码无效或已过期",
+    "en": "The 6-character verification code is invalid or has expired"
+  },
+  "auth.code_used": {
+    "zh-CN": "验证码已被使用",
+    "en": "This verification code has already been used"
+  },
+  "auth.code_purpose_invalid": {
+    "zh-CN": "验证码用途无效",
+    "en": "Invalid verification purpose"
+  },
+  "auth.code_send_failed": {
+    "zh-CN": "验证码邮件发送失败，请稍后重试或联系管理员",
+    "en": "Unable to send the verification email. Try again later or contact the administrator"
+  },
+  "auth.code_sent": {
+    "zh-CN": "6 位验证码已发送至 {{email}}，10 分钟内有效",
+    "en": "A 6-character verification code was sent to {{email}}. It expires in 10 minutes"
+  },
+  "auth.password_updated": {
+    "zh-CN": "密码更新成功，请使用新密码登录",
+    "en": "Your password has been updated. Sign in with your new password"
+  },
+  "auth.invite_sent": {
+    "zh-CN": "已通过 QQ 邮箱将 6 位初始密码发送至 {{email}}",
+    "en": "The 6-character initial password was emailed to {{email}}"
+  },
+  "auth.invite_mail_failed": {
+    "zh-CN": "账号及个人目录已创建，但邮件未发出。请检查邮件配置，或将初始密码发给好友。",
+    "en": "The account and personal folder were created, but the email could not be sent. Check the mail settings or share the initial password with your friend"
+  },
+  "applio.disabled": {
+    "zh-CN": "Applio 服务当前已被管理员关闭",
+    "en": "Applio has been disabled by the administrator"
+  },
+  "applio.stopped": {
+    "zh-CN": "Applio 已停用",
+    "en": "Applio is stopped"
+  },
+  "applio.admin_disabled": {
+    "zh-CN": "Applio 已由管理员停用",
+    "en": "Applio has been disabled by the administrator"
+  },
+  "applio.status_timeout": {
+    "zh-CN": "查询工坊状态超时",
+    "en": "Checking the workspace status timed out"
+  },
+  "applio.status_failed": {
+    "zh-CN": "无法查询工坊状态",
+    "en": "Unable to check the workspace status"
+  },
+  "applio.status_update_failed": {
+    "zh-CN": "无法更新工坊状态",
+    "en": "Unable to update the workspace status"
+  },
+  "applio.owner_unknown": {
+    "zh-CN": "无法确认工坊占用状态",
+    "en": "Unable to check who is using the workspace"
+  },
+  "applio.workspace_unknown": {
+    "zh-CN": "无法核对工坊所属工作区",
+    "en": "Unable to verify the workspace owner"
+  },
+  "applio.unclaimed": {
+    "zh-CN": "工坊当前无人占用，请先申请并启动个人工作区",
+    "en": "Claim and start your personal workspace first"
+  },
+  "applio.claim_required": {
+    "zh-CN": "请先申请独占使用工坊",
+    "en": "Claim exclusive use of the workspace first"
+  },
+  "applio.not_ready": {
+    "zh-CN": "工坊尚未就绪，请等待启动完成",
+    "en": "The workspace is not ready. Wait for it to finish starting"
+  },
+  "applio.not_started": {
+    "zh-CN": "工坊尚未启动",
+    "en": "The workspace has not started"
+  },
+  "applio.starting": {
+    "zh-CN": "工坊正在启动，请稍后刷新",
+    "en": "The workspace is starting. Refresh shortly"
+  },
+  "applio.start_pending": {
+    "zh-CN": "工坊正在启动，请等待启动完成或先停止工坊",
+    "en": "The workspace is starting. Wait for it to finish or stop it first"
+  },
+  "applio.start_requested": {
+    "zh-CN": "正在启动独立工坊容器",
+    "en": "Starting your workspace container"
+  },
+  "applio.released": {
+    "zh-CN": "工坊已停止并释放占用",
+    "en": "The workspace has stopped and has been released"
+  },
+  "applio.busy": {
+    "zh-CN": "工坊正在切换或执行模型操作，请稍后重试",
+    "en": "The workspace is switching or processing a model. Try again shortly"
+  },
+  "applio.occupied": {
+    "zh-CN": "另一位好友正在独占使用工坊",
+    "en": "Another friend is using the workspace"
+  },
+  "applio.occupied_by": {
+    "zh-CN": "当前 {{email}} 正在独占使用 Applio GPU 工坊",
+    "en": "{{email}} is using the Applio GPU workspace"
+  },
+  "applio.stop_forbidden": {
+    "zh-CN": "仅占用者或管理员可以停止工坊",
+    "en": "Only the workspace owner or administrator can stop it"
+  },
+  "applio.workspace_changed": {
+    "zh-CN": "工坊已切换，已下载文件保留在原工作区",
+    "en": "The workspace has changed. Downloaded files remain in the original workspace"
+  },
+  "applio.websocket_invalid": {
+    "zh-CN": "工坊 WebSocket 地址无效",
+    "en": "Invalid workspace WebSocket address"
+  },
+  "applio.websocket_failed": {
+    "zh-CN": "无法连接工坊 WebSocket",
+    "en": "Unable to connect to the workspace WebSocket"
+  },
+  "activity.invalid": {
+    "zh-CN": "活动身份无效",
+    "en": "Invalid activity identity"
+  },
+  "model.id_invalid": {
+    "zh-CN": "模型标识无效",
+    "en": "Invalid model ID"
+  },
+  "model.missing": {
+    "zh-CN": "模型不存在",
+    "en": "The model was not found"
+  },
+  "model.public_missing": {
+    "zh-CN": "公开模型不存在",
+    "en": "The public model was not found"
+  },
+  "model.record_invalid": {
+    "zh-CN": "模型记录无效",
+    "en": "Invalid model record"
+  },
+  "model.origin_missing": {
+    "zh-CN": "模型来源记录不存在",
+    "en": "The model source record was not found"
+  },
+  "model.link_invalid": {
+    "zh-CN": "模型链接无效",
+    "en": "Invalid model link"
+  },
+  "model.download_link_required": {
+    "zh-CN": "请提供 Applio 支持的 HTTP 或 HTTPS 模型下载链接",
+    "en": "Enter an HTTP or HTTPS model link supported by Applio"
+  },
+  "model.private_workspace_required": {
+    "zh-CN": "请在自己的独占工作区中下载模型",
+    "en": "Download models in your own exclusive workspace"
+  },
+  "model.download_timeout": {
+    "zh-CN": "模型下载超时",
+    "en": "The model download timed out"
+  },
+  "model.download_failed": {
+    "zh-CN": "模型下载中断或失败，请检查工坊状态和容器日志",
+    "en": "The model download was interrupted or failed. Check the workspace and container logs"
+  },
+  "model.container_unknown": {
+    "zh-CN": "无法确认模型下载容器",
+    "en": "Unable to verify the model download container"
+  },
+  "model.container_mismatch": {
+    "zh-CN": "模型下载容器不属于当前工作区",
+    "en": "The model download container does not belong to this workspace"
+  },
+  "model.changed": {
+    "zh-CN": "模型内容已变化，训练或替换后的模型保持私有",
+    "en": "The model has changed. Trained or replaced models remain private"
+  },
+  "model.changing": {
+    "zh-CN": "模型正在变化，请待下载或训练结束后重试",
+    "en": "The model is changing. Wait for downloading or training to finish"
+  },
+  "model.already_public": {
+    "zh-CN": "模型已经公开，请先撤回再重新发布",
+    "en": "The model is already public. Withdraw it before publishing again"
+  },
+  "model.publish_restricted": {
+    "zh-CN": "仅已记录来源的下载模型可以公开，训练模型保持私有",
+    "en": "Only downloaded models with a recorded source can be public. Trained models remain private"
+  },
+  "model.withdraw_forbidden": {
+    "zh-CN": "仅模型发布者可以撤回",
+    "en": "Only the publisher can withdraw this model"
+  },
+  "room.missing": {
+    "zh-CN": "房间不存在",
+    "en": "The room was not found"
+  },
+  "room.code_missing": {
+    "zh-CN": "房间号不存在或已关闭",
+    "en": "This room does not exist or has closed"
+  },
+  "room.screening_missing": {
+    "zh-CN": "放映室不存在",
+    "en": "The screening room was not found"
+  },
+  "room.closed": {
+    "zh-CN": "放映室不存在或已关闭",
+    "en": "The screening room does not exist or has closed"
+  },
+  "room.invitation_required": {
+    "zh-CN": "请先通过房主的邀请链接加入放映室",
+    "en": "Join the room using the host's invitation link first"
+  },
+  "room.invitation_invalid": {
+    "zh-CN": "邀请链接无效，请向房主获取完整邀请链接",
+    "en": "Invalid invitation link. Ask the host for the complete link"
+  },
+  "room.close_forbidden": {
+    "zh-CN": "仅房主或管理员可关闭该房间",
+    "en": "Only the host or administrator can close this room"
+  },
+  "room.source_invalid": {
+    "zh-CN": "请选择有效片源",
+    "en": "Choose a valid video source"
+  },
+  "room.source_url_invalid": {
+    "zh-CN": "外部片源必须使用 HTTP 或 HTTPS 链接",
+    "en": "External video sources must use HTTP or HTTPS links"
+  },
+  "room.source_owner_disabled": {
+    "zh-CN": "片源所有者账号已不可用",
+    "en": "The video owner's account is unavailable"
+  },
+  "room.source_permission_failed": {
+    "zh-CN": "无法校验片源权限",
+    "en": "Unable to verify access to this video"
+  },
+  "drive.disabled": {
+    "zh-CN": "网盘子服务当前已被管理员暂时关闭",
+    "en": "Drive has been temporarily disabled by the administrator"
+  },
+  "drive.scope_invalid": {
+    "zh-CN": "无效的网盘区域",
+    "en": "Invalid drive area"
+  },
+  "drive.storage_scope_invalid": {
+    "zh-CN": "无效的存储区域",
+    "en": "Invalid storage area"
+  },
+  "drive.quota_exceeded": {
+    "zh-CN": "个人网盘空间不足（包含未完成上传的预留空间）",
+    "en": "Your drive is full, including space reserved for unfinished uploads"
+  },
+  "drive.public_read_only": {
+    "zh-CN": "公共资源区仅管理员可上传或修改，好友仅可浏览与下载",
+    "en": "Only the administrator can change public files. Friends can browse and download them"
+  },
+  "drive.user_directory_invalid": {
+    "zh-CN": "用户目录无效",
+    "en": "Invalid user folder"
+  },
+  "drive.user_storage_invalid": {
+    "zh-CN": "用户存储目录无效",
+    "en": "Invalid user storage folder"
+  },
+  "drive.file_missing": {
+    "zh-CN": "文件不存在",
+    "en": "The file was not found"
+  },
+  "drive.item_missing": {
+    "zh-CN": "文件或目录不存在",
+    "en": "The file or folder was not found"
+  },
+  "drive.target_missing": {
+    "zh-CN": "目标文件或文件夹不存在",
+    "en": "The destination file or folder was not found"
+  },
+  "drive.source_missing": {
+    "zh-CN": "原文件或目录不存在",
+    "en": "The source file or folder was not found"
+  },
+  "drive.input_missing": {
+    "zh-CN": "输入文件不存在",
+    "en": "The input file was not found"
+  },
+  "drive.folder_missing": {
+    "zh-CN": "目录不存在",
+    "en": "The folder was not found"
+  },
+  "drive.name_invalid": {
+    "zh-CN": "无效文件名",
+    "en": "Invalid file name"
+  },
+  "drive.item_name_invalid": {
+    "zh-CN": "非法文件或目录名称",
+    "en": "Invalid file or folder name"
+  },
+  "drive.name_unavailable": {
+    "zh-CN": "无法分配可用文件名称",
+    "en": "Unable to find an available file name"
+  },
+  "drive.name_conflict": {
+    "zh-CN": "同名文件或目录已存在",
+    "en": "A file or folder with this name already exists"
+  },
+  "drive.file_required": {
+    "zh-CN": "请选择文件",
+    "en": "Choose a file"
+  },
+  "drive.folder_path_empty": {
+    "zh-CN": "文件夹路径不能为空",
+    "en": "The folder path cannot be empty"
+  },
+  "drive.root_delete_forbidden": {
+    "zh-CN": "不可删除根目录",
+    "en": "The root folder cannot be deleted"
+  },
+  "drive.root_rename_forbidden": {
+    "zh-CN": "不能重命名根目录",
+    "en": "The root folder cannot be renamed"
+  },
+  "drive.not_regular_file": {
+    "zh-CN": "目标不是普通文件",
+    "en": "The target is not a regular file"
+  },
+  "drive.parent_not_folder": {
+    "zh-CN": "文件父路径不是目录",
+    "en": "The parent path is not a folder"
+  },
+  "drive.copy_files_only": {
+    "zh-CN": "仅支持复制单个文件",
+    "en": "Only individual files can be copied"
+  },
+  "drive.copy_saved": {
+    "zh-CN": "已复制到个人网盘: {{path}}",
+    "en": "Copied to your drive: {{path}}"
+  },
+  "share.missing": {
+    "zh-CN": "分享链接不存在或已被取消",
+    "en": "This share link does not exist or has been revoked"
+  },
+  "share.expired": {
+    "zh-CN": "分享链接已过期",
+    "en": "This share link has expired"
+  },
+  "share.link_expired": {
+    "zh-CN": "该分享链接已过期",
+    "en": "This share link has expired"
+  },
+  "share.max_age_exceeded": {
+    "zh-CN": "该分享链接已超过有效期（最长 7 天）",
+    "en": "This share link has exceeded its validity period (up to 7 days)"
+  },
+  "share.replaced": {
+    "zh-CN": "分享文件已被替换",
+    "en": "The shared file has been replaced"
+  },
+  "share.changed": {
+    "zh-CN": "分享文件已被替换或修改",
+    "en": "The shared file has been replaced or changed"
+  },
+  "share.source_changed": {
+    "zh-CN": "原分享文件已变化",
+    "en": "The original shared file has changed"
+  },
+  "share.file_removed": {
+    "zh-CN": "分享文件已不存在",
+    "en": "The shared file no longer exists"
+  },
+  "share.invalid": {
+    "zh-CN": "分享已失效：文件已变化、移除或链接已过期",
+    "en": "This share is no longer available. The file changed, was removed, or the link expired"
+  },
+  "share.file_missing": {
+    "zh-CN": "要分享的文件不存在",
+    "en": "The file to share was not found"
+  },
+  "share.files_only": {
+    "zh-CN": "仅支持分享单个文件",
+    "en": "Only individual files can be shared"
+  },
+  "share.file_changing": {
+    "zh-CN": "文件正在变化，请稍后创建分享",
+    "en": "The file is changing. Create the share link shortly"
+  },
+  "share.directory_invalid": {
+    "zh-CN": "无效的分享目录",
+    "en": "Invalid shared folder"
+  },
+  "path.absolute_forbidden": {
+    "zh-CN": "禁止绝对路径或非法路径字符",
+    "en": "Absolute paths and invalid path characters are not allowed"
+  },
+  "path.traversal_forbidden": {
+    "zh-CN": "禁止跨目录访问或路径穿越",
+    "en": "Access outside the allowed folder is not permitted"
+  },
+  "path.parent_forbidden": {
+    "zh-CN": "路径不可包含上级目录",
+    "en": "The path cannot include parent-folder components"
+  },
+  "path.outside_storage": {
+    "zh-CN": "路径超出存储目录",
+    "en": "The path is outside the storage folder"
+  },
+  "path.link_forbidden": {
+    "zh-CN": "不允许访问符号链接或目录联接",
+    "en": "Symbolic links and directory junctions are not allowed"
+  },
+  "path.reparse_forbidden": {
+    "zh-CN": "路径包含符号链接或重解析点",
+    "en": "The path contains a symbolic link or reparse point"
+  },
+  "path.target_link_forbidden": {
+    "zh-CN": "目标目录包含符号链接或非目录文件",
+    "en": "The destination contains a symbolic link or a non-folder item"
+  },
+  "path.target_reparse_forbidden": {
+    "zh-CN": "目标目录包含重解析点或非目录文件",
+    "en": "The destination contains a reparse point or a non-folder item"
+  },
+  "path.component_invalid": {
+    "zh-CN": "无效的目录组件",
+    "en": "Invalid folder component"
+  },
+  "path.relative_component_invalid": {
+    "zh-CN": "无效的相对路径组件",
+    "en": "Invalid relative path component"
+  },
+  "path.project_required": {
+    "zh-CN": "配置路径必须位于项目目录",
+    "en": "The configured path must be inside the project folder"
+  },
+  "path.project_escape": {
+    "zh-CN": "配置路径不能逃离项目目录",
+    "en": "The configured path cannot leave the project folder"
+  },
+  "path.relative_required": {
+    "zh-CN": "请输入项目内的有效相对路径",
+    "en": "Enter a valid relative path inside the project"
+  },
+  "upload.incomplete_form": {
+    "zh-CN": "上传表单不完整",
+    "en": "The upload form is incomplete"
+  },
+  "upload.interrupted": {
+    "zh-CN": "上传中断，请重试",
+    "en": "The upload was interrupted. Try again"
+  },
+  "upload.save_failed": {
+    "zh-CN": "保存上传文件失败",
+    "en": "Unable to save the uploaded file"
+  },
+  "upload.write_failed": {
+    "zh-CN": "写入上传文件失败",
+    "en": "Unable to write the uploaded file"
+  },
+  "upload.session_missing": {
+    "zh-CN": "上传会话不存在",
+    "en": "The upload session was not found"
+  },
+  "upload.session_expired": {
+    "zh-CN": "上传会话不存在或已过期",
+    "en": "The upload session does not exist or has expired"
+  },
+  "upload.session_invalid": {
+    "zh-CN": "无效的上传会话编号",
+    "en": "Invalid upload session ID"
+  },
+  "upload.session_forbidden": {
+    "zh-CN": "无权操作他人的上传会话",
+    "en": "You cannot access another user's upload session"
+  },
+  "upload.chunk_too_large": {
+    "zh-CN": "单个分片大小超出限制",
+    "en": "This upload chunk exceeds the size limit"
+  },
+  "upload.chunk_index_invalid": {
+    "zh-CN": "分片索引超出范围",
+    "en": "The upload chunk index is out of range"
+  },
+  "upload.chunk_size_mismatch": {
+    "zh-CN": "分片长度与上传会话不一致",
+    "en": "The chunk size does not match the upload session"
+  },
+  "upload.chunk_count_exceeded": {
+    "zh-CN": "文件分片数量超出限制",
+    "en": "The file requires too many upload chunks"
+  },
+  "upload.size_invalid": {
+    "zh-CN": "无效的文件或分片大小",
+    "en": "Invalid file or upload chunk size"
+  },
+  "upload.hash_invalid": {
+    "zh-CN": "无效的 SHA-256 校验值（需为 64 位十六进制字符串）",
+    "en": "Invalid SHA-256 checksum. Use a 64-character hexadecimal string"
+  },
+  "upload.chunk_missing": {
+    "zh-CN": "缺失分片 #{{index}}，请继续上传剩余分片",
+    "en": "Chunk #{{index}} is missing. Resume the remaining upload chunks"
+  },
+  "upload.hash_mismatch": {
+    "zh-CN": "文件 SHA-256 完整性校验失败！预期: {{expected}}，实际: {{actual}}",
+    "en": "SHA-256 verification failed. Expected: {{expected}}; actual: {{actual}}"
+  },
+  "storage.business_missing": {
+    "zh-CN": "业务目录不存在或不可访问",
+    "en": "The application folder is missing or inaccessible"
+  },
+  "storage.child_missing": {
+    "zh-CN": "业务子目录不存在",
+    "en": "The application subfolder was not found"
+  },
+  "storage.create_child_failed": {
+    "zh-CN": "无法创建业务子目录",
+    "en": "Unable to create the application subfolder"
+  },
+  "storage.verify_child_failed": {
+    "zh-CN": "无法验证新建目录",
+    "en": "Unable to verify the new folder"
+  },
+  "storage.temp_create_failed": {
+    "zh-CN": "无法创建上传暂存文件",
+    "en": "Unable to create a temporary upload file"
+  },
+  "storage.temp_finish_failed": {
+    "zh-CN": "无法完成暂存文件",
+    "en": "Unable to finish the temporary file"
+  },
+  "storage.commit_failed": {
+    "zh-CN": "无法将任务产物存入网盘",
+    "en": "Unable to save the result to your drive"
+  },
+  "storage.result_invalid": {
+    "zh-CN": "网盘返回的产物信息无效",
+    "en": "Drive returned invalid result information"
+  },
+  "storage.artifact_personal_only": {
+    "zh-CN": "任务产物仅可保存到个人目录",
+    "en": "Task results can only be saved to your personal folder"
+  },
+  "storage.artifact_not_regular": {
+    "zh-CN": "任务暂存文件必须是普通文件",
+    "en": "The temporary task result must be a regular file"
+  },
+  "storage.artifact_path_invalid": {
+    "zh-CN": "无效的任务产物路径",
+    "en": "Invalid task result path"
+  },
+  "storage.output_invalid": {
+    "zh-CN": "无效的任务输出目录",
+    "en": "Invalid task output folder"
+  },
+  "storage.staging_invalid": {
+    "zh-CN": "无效的任务暂存路径",
+    "en": "Invalid task staging path"
+  },
+  "storage.job_id_failed": {
+    "zh-CN": "无法分配任务编号",
+    "en": "Unable to allocate a task ID"
+  },
+  "storage.job_directory_failed": {
+    "zh-CN": "无法分配任务目录",
+    "en": "Unable to allocate a task folder"
+  },
+  "storage.job_input_failed": {
+    "zh-CN": "无法创建任务输入文件",
+    "en": "Unable to create the task input file"
+  },
+  "storage.parent_forbidden": {
+    "zh-CN": "目录路径不能包含上级目录",
+    "en": "Folder paths cannot contain parent-folder components"
+  },
+  "storage.project_required": {
+    "zh-CN": "业务目录必须位于项目目录内",
+    "en": "Application folders must stay inside the project folder"
+  },
+  "storage.path_invalid": {
+    "zh-CN": "业务路径不能经过链接、目录联接或非目录节点",
+    "en": "Application paths cannot traverse links, junctions, or non-folder items"
+  },
+  "storage.child_check_failed": {
+    "zh-CN": "无法检查业务子目录",
+    "en": "Unable to inspect the application subfolder"
+  },
+  "storage.child_link_forbidden": {
+    "zh-CN": "业务子目录不能是链接或目录联接",
+    "en": "Application subfolders cannot be links or junctions"
+  },
+  "storage.path_link_forbidden": {
+    "zh-CN": "业务路径不能经过链接或目录联接",
+    "en": "Application paths cannot traverse links or junctions"
+  },
+  "storage.file_link_forbidden": {
+    "zh-CN": "业务文件不能是链接或目录联接",
+    "en": "Application files cannot be links or junctions"
+  },
+  "storage.file_check_failed": {
+    "zh-CN": "无法检查业务文件路径",
+    "en": "Unable to inspect the application file path"
+  },
+  "storage.project_absolute_required": {
+    "zh-CN": "项目目录必须是绝对路径",
+    "en": "The project folder must use an absolute path"
+  },
+  "storage.project_parent_forbidden": {
+    "zh-CN": "项目目录不能包含上级目录",
+    "en": "The project folder cannot contain parent-folder components"
+  },
+  "storage.boundary_fixed": {
+    "zh-CN": "运行时目录已初始化，不能改绑项目边界",
+    "en": "The runtime folder is initialized and its project boundary cannot be changed"
+  },
+  "storage.temp_outside_project": {
+    "zh-CN": "临时目录超出项目目录",
+    "en": "The temporary folder is outside the project folder"
+  },
+  "storage.temp_encoding_invalid": {
+    "zh-CN": "临时目录编码无效",
+    "en": "Invalid temporary folder encoding"
+  },
+  "storage.runtime_conflict": {
+    "zh-CN": "运行时目录初始化冲突",
+    "en": "Conflicting runtime folder initialization"
+  },
+  "storage.file_path_link_forbidden": {
+    "zh-CN": "文件路径不能经过链接或目录联接",
+    "en": "File paths cannot traverse links or junctions"
+  },
+  "form.incomplete": {
+    "zh-CN": "表单内容不完整",
+    "en": "The form is incomplete"
+  },
+  "form.utf8_required": {
+    "zh-CN": "表单字段必须使用 UTF-8",
+    "en": "Form fields must use UTF-8"
+  },
+  "document.fields_unsupported": {
+    "zh-CN": "不支持的文档表单字段",
+    "en": "Unsupported document form field"
+  },
+  "document.format_unsupported": {
+    "zh-CN": "仅支持 DOCX、PDF 和 UTF-8 Markdown 文档",
+    "en": "Supported documents: DOCX, PDF, and UTF-8 Markdown"
+  },
+  "document.target_unsupported": {
+    "zh-CN": "目标格式只支持 DOCX、PDF 和 Markdown",
+    "en": "The output format must be DOCX, PDF, or Markdown"
+  },
+  "document.target_required": {
+    "zh-CN": "请选择目标格式",
+    "en": "Choose an output format"
+  },
+  "document.target_duplicate": {
+    "zh-CN": "目标格式重复",
+    "en": "Duplicate output format"
+  },
+  "document.input_choice": {
+    "zh-CN": "请上传一个文档，或选择个人网盘文档；两者不能同时提供",
+    "en": "Upload a document or choose one from your drive. Use only one source"
+  },
+  "document.upload_empty": {
+    "zh-CN": "上传文档没有内容",
+    "en": "The uploaded document is empty"
+  },
+  "document.upload_name_missing": {
+    "zh-CN": "上传文档缺少文件名",
+    "en": "The uploaded document has no file name"
+  },
+  "document.unchanged_format": {
+    "zh-CN": "输入和目标格式相同，无需转换",
+    "en": "The input and output formats are the same"
+  },
+  "document.input_duplicate": {
+    "zh-CN": "网盘输入路径重复",
+    "en": "Duplicate drive input path"
+  },
+  "document.drive_missing": {
+    "zh-CN": "网盘文档不存在",
+    "en": "The document was not found in your drive"
+  },
+  "document.field_too_long": {
+    "zh-CN": "文档表单字段过长",
+    "en": "The document form field is too long"
+  },
+  "document.too_large": {
+    "zh-CN": "文档超过 32 MiB 限制",
+    "en": "The document exceeds the 32 MiB limit"
+  },
+  "document.empty_or_large": {
+    "zh-CN": "文档为空或超过 32 MiB 限制",
+    "en": "The document is empty or exceeds the 32 MiB limit"
+  },
+  "document.empty": {
+    "zh-CN": "文档没有内容",
+    "en": "The document is empty"
+  },
+  "document.name_invalid": {
+    "zh-CN": "文档名称无效",
+    "en": "Invalid document name"
+  },
+  "document.filename_path_forbidden": {
+    "zh-CN": "文档文件名不能包含路径或控制字符",
+    "en": "Document names cannot contain paths or control characters"
+  },
+  "document.one_at_a_time": {
+    "zh-CN": "一次只能转换一个文档",
+    "en": "Convert one document at a time"
+  },
+  "document.read_failed": {
+    "zh-CN": "读取文档失败",
+    "en": "Unable to read the document"
+  },
+  "document.drive_read_failed": {
+    "zh-CN": "无法读取网盘文档",
+    "en": "Unable to read the document from your drive"
+  },
+  "document.staging_failed": {
+    "zh-CN": "暂存文档失败",
+    "en": "Unable to stage the document"
+  },
+  "document.timeout": {
+    "zh-CN": "文档转换超时，请缩小文档后重试",
+    "en": "Document conversion timed out. Try a smaller document"
+  },
+  "document.busy": {
+    "zh-CN": "文档转换繁忙，请稍后重试",
+    "en": "Document conversion is busy. Try again shortly"
+  },
+  "document.converter_invalid": {
+    "zh-CN": "文档转换器返回无效结果",
+    "en": "The document converter returned an invalid result"
+  },
+  "document.converter_missing": {
+    "zh-CN": "文档转换器尚未安装",
+    "en": "The document converter is not installed"
+  },
+  "document.interpreter_invalid": {
+    "zh-CN": "文档解释器路径无效",
+    "en": "Invalid document interpreter path"
+  },
+  "document.environment_missing": {
+    "zh-CN": "项目文档转换环境未就绪",
+    "en": "The document conversion environment is not ready"
+  },
+  "document.environment_start_failed": {
+    "zh-CN": "无法启动项目文档转换环境",
+    "en": "Unable to start the document conversion environment"
+  },
+  "conversion.output_unsupported": {
+    "zh-CN": "不支持的输出格式",
+    "en": "Unsupported output format"
+  },
+  "conversion.result_missing": {
+    "zh-CN": "转换产物不存在",
+    "en": "The converted file was not found"
+  },
+  "conversion.result_empty_or_large": {
+    "zh-CN": "转换产物为空或超过 64 MiB 限制",
+    "en": "The converted file is empty or exceeds the 64 MiB limit"
+  },
+  "conversion.result_name_size_invalid": {
+    "zh-CN": "转换结果的文件名或大小无效",
+    "en": "Invalid converted file name or size"
+  },
+  "conversion.result_invalid": {
+    "zh-CN": "转换结果信息无效",
+    "en": "Invalid conversion result information"
+  },
+  "conversion.job_invalid": {
+    "zh-CN": "转换任务或文件编号无效",
+    "en": "Invalid conversion job or file ID"
+  },
+  "conversion.result_read_failed": {
+    "zh-CN": "无法读取转换结果，请重试",
+    "en": "Unable to read the converted file. Try again"
+  },
+  "conversion.download_failed": {
+    "zh-CN": "无法获取转换文件，请重试",
+    "en": "Unable to retrieve the converted file. Try again"
+  },
+  "conversion.file_write_failed": {
+    "zh-CN": "无法写入转换文件",
+    "en": "Unable to write the converted file"
+  },
+  "conversion.file_stage_failed": {
+    "zh-CN": "无法暂存转换文件",
+    "en": "Unable to stage the converted file"
+  },
+  "conversion.file_incomplete": {
+    "zh-CN": "转换文件不完整，请重试",
+    "en": "The converted file is incomplete. Try again"
+  },
+  "conversion.size_exceeded": {
+    "zh-CN": "转换文件超过声明大小",
+    "en": "The converted file exceeds its declared size"
+  },
+  "conversion.interrupted": {
+    "zh-CN": "转换文件传输中断，请重试",
+    "en": "The converted file transfer was interrupted. Try again"
+  },
+  "conversion.file_mismatch": {
+    "zh-CN": "转换文件大小或状态不符",
+    "en": "The converted file size or status does not match"
+  },
+  "media.unsupported": {
+    "zh-CN": "不支持的媒体格式",
+    "en": "Unsupported media format"
+  },
+  "media.busy": {
+    "zh-CN": "媒体处理繁忙，请稍后重试",
+    "en": "Media processing is busy. Try again shortly"
+  },
+  "media.ffmpeg_missing": {
+    "zh-CN": "未检测到 ffmpeg",
+    "en": "ffmpeg is not available"
+  },
+  "media.ffmpeg_failed": {
+    "zh-CN": "FFmpeg 处理失败，请检查输入文件和处理参数",
+    "en": "FFmpeg failed. Check the input file and processing settings"
+  },
+  "media.no_audio": {
+    "zh-CN": "文件中没有音轨",
+    "en": "The file has no audio track"
+  },
+  "media.volume_invalid": {
+    "zh-CN": "音量参数无效",
+    "en": "Invalid volume setting"
+  },
+  "media.audio_timeout": {
+    "zh-CN": "音频处理超时",
+    "en": "Audio processing timed out"
+  },
+  "media.preview_unavailable": {
+    "zh-CN": "音频预览暂时不可用",
+    "en": "Audio preview is temporarily unavailable"
+  },
+  "media.audio_unreadable": {
+    "zh-CN": "无法读取这份音频",
+    "en": "Unable to read this audio file"
+  },
+  "media.probe_timeout": {
+    "zh-CN": "读取音频信息超时",
+    "en": "Reading the audio information timed out"
+  },
+  "media.waveform_interrupted": {
+    "zh-CN": "波形读取中断",
+    "en": "Reading the waveform was interrupted"
+  },
+  "media.waveform_timeout": {
+    "zh-CN": "波形生成超时，可直接试听原文件",
+    "en": "Waveform generation timed out. You can still play the original file"
+  },
+  "media.waveform_failed": {
+    "zh-CN": "无法生成波形",
+    "en": "Unable to generate the waveform"
+  },
+  "media.waveform_play_original": {
+    "zh-CN": "无法生成波形，可直接试听原文件",
+    "en": "Unable to generate the waveform. You can still play the original file"
+  },
+  "download.queue_full": {
+    "zh-CN": "下载队列已满，请等待已有任务完成",
+    "en": "The download queue is full. Wait for existing tasks to finish"
+  },
+  "download.queued": {
+    "zh-CN": "已加入队列，等待可用处理资源",
+    "en": "Queued, waiting for an available worker"
+  },
+  "download.processing": {
+    "zh-CN": "正在下载、校验与转码…",
+    "en": "Downloading, verifying, and converting…"
+  },
+  "download.saved": {
+    "zh-CN": "已保存至 {{path}}",
+    "en": "Saved to {{path}}"
+  },
+  "download.failed": {
+    "zh-CN": "下载处理失败",
+    "en": "The download or conversion failed"
+  },
+  "media.saved": {
+    "zh-CN": "处理完成，已保存至网盘: {{path}} ({{size}} bytes)",
+    "en": "Processing complete. Saved to your drive: {{path}} ({{size}} bytes)"
+  },
+  "config.portal_invalid": {
+    "zh-CN": "门户地址配置无效",
+    "en": "Invalid portal address configuration"
+  },
+  "config.public_url_invalid": {
+    "zh-CN": "PUBLIC_BASE_URL 地址无效",
+    "en": "Invalid PUBLIC_BASE_URL address"
+  },
+  "config.public_url_scheme": {
+    "zh-CN": "PUBLIC_BASE_URL 需为 HTTP 或 HTTPS 地址",
+    "en": "PUBLIC_BASE_URL must use HTTP or HTTPS"
+  },
+  "applio.initialized": {
+    "en": "Your personal workspace is ready",
+    "zh-CN": "个人工作区已初始化"
+  },
+  "applio.container_starting": {
+    "en": "Starting the Applio container",
+    "zh-CN": "正在启动 Applio 独立容器"
+  },
+  "applio.personal_starting": {
+    "en": "Starting your workspace",
+    "zh-CN": "正在启动个人工坊"
+  },
+  "applio.restarted": {
+    "en": "The workspace has restarted",
+    "zh-CN": "工坊已重启"
+  },
+  "applio.stop_complete": {
+    "en": "The workspace has stopped",
+    "zh-CN": "工坊已停止"
+  },
+  "applio.claim_enabled": {
+    "en": "The workspace is available to claim",
+    "zh-CN": "已允许申请工坊"
+  },
+  "applio.disabled_released": {
+    "en": "The workspace has been disabled and released",
+    "zh-CN": "工坊已停用并释放占用"
+  },
+  "applio.ownership_ended": {
+    "en": "The current workspace session has ended",
+    "zh-CN": "已结束当前工坊占用"
+  },
+  "activity.custom": {
+    "en": "{{detail}}",
+    "zh-CN": "{{detail}}"
+  },
+  "activity.download_queued": {
+    "en": "Queued a media download to {{path}}",
+    "zh-CN": "媒体下载排队至 {{path}}"
+  },
+  "activity.audio_completed": {
+    "en": "Finished processing audio: {{filename}}",
+    "zh-CN": "完成音频处理 {{filename}}"
+  },
+  "activity.service_claimed": {
+    "en": "Claimed exclusive use of {{service}}",
+    "zh-CN": "独占申请使用 {{service}}"
+  },
+  "activity.service_released": {
+    "en": "Released {{service}}",
+    "zh-CN": "释放服务 {{service}}"
+  },
+  "activity.admin_action": {
+    "en": "Administrator action: {{detail}}",
+    "zh-CN": "管理员执行操作: {{detail}}"
+  },
+  "activity.login": {
+    "en": "Signed in to the portal",
+    "zh-CN": "已登录进入服务中心门户"
+  },
+  "activity.password_updated": {
+    "en": "Updated the password using email verification",
+    "zh-CN": "通过 6 位邮箱验证码完成了密码重置/修改"
+  },
+  "activity.applio_gpu": {
+    "en": "Using the Applio GPU workspace",
+    "zh-CN": "正在使用 Applio GPU 语音工坊"
+  },
+  "activity.applio_ui": {
+    "en": "Using Applio",
+    "zh-CN": "正在使用 Applio Gradio 界面"
+  },
+  "activity.drive_mkdir": {
+    "en": "Created a drive folder",
+    "zh-CN": "创建了网盘文件夹"
+  },
+  "activity.drive_rename": {
+    "en": "Renamed a drive file",
+    "zh-CN": "重命名了网盘文件"
+  },
+  "activity.drive_copy": {
+    "en": "Copied a file to the personal drive",
+    "zh-CN": "复制文件到个人网盘"
+  },
+  "activity.drive_delete": {
+    "en": "Deleted a drive file",
+    "zh-CN": "删除了网盘文件"
+  },
+  "activity.drive_upload_init": {
+    "en": "Prepared a drive upload",
+    "zh-CN": "准备上传网盘文件"
+  },
+  "activity.drive_upload_chunk": {
+    "en": "Uploading drive file chunks",
+    "zh-CN": "正在上传网盘文件分片"
+  },
+  "activity.drive_upload_complete": {
+    "en": "Finished a drive upload",
+    "zh-CN": "已完成网盘文件上传"
+  },
+  "activity.share_created": {
+    "en": "Created a file share link",
+    "zh-CN": "创建了文件分享链接"
+  },
+  "activity.share_revoked": {
+    "en": "Revoked a file share link",
+    "zh-CN": "撤销了文件分享链接"
+  },
+  "activity.drive_download": {
+    "en": "Started downloading a drive file",
+    "zh-CN": "开始下载网盘文件"
+  },
+  "conversion.unavailable": {
+    "en": "File conversion is temporarily unavailable. Try again",
+    "zh-CN": "格式转换暂时不可用，请重试"
+  },
+  "conversion.data_unavailable": {
+    "en": "Data tools are temporarily unavailable. Try again",
+    "zh-CN": "数据工具暂时不可用，请重试"
+  },
+  "media.verify_timeout": {
+    "en": "Media verification timed out",
+    "zh-CN": "媒体校验超时"
+  },
+  "media.ffprobe_missing": {
+    "en": "ffprobe is unavailable. Unable to verify the media file",
+    "zh-CN": "未检测到 ffprobe，无法校验媒体文件"
+  },
+  "media.invalid_download": {
+    "en": "The downloaded content is not a valid audio or video file",
+    "zh-CN": "下载内容不是有效音视频文件"
+  },
+  "media.invalid_tracks": {
+    "en": "The file is invalid or does not contain the required media track",
+    "zh-CN": "媒体文件无效或不包含所需音视频轨道"
+  },
+  "download.filename_invalid": {
+    "en": "The downloader returned an invalid file name",
+    "zh-CN": "下载器返回的文件名无效"
+  },
+  "download.timeout": {
+    "en": "The download timed out",
+    "zh-CN": "下载任务超时"
+  },
+  "download.proxy_invalid": {
+    "en": "Invalid proxy configuration",
+    "zh-CN": "代理配置无效"
+  },
+  "download.client_failed": {
+    "en": "Unable to create the download client",
+    "zh-CN": "无法创建下载客户端"
+  },
+  "download.connection_failed": {
+    "en": "Unable to download the media. Check the link and network connection",
+    "zh-CN": "无法下载媒体，请检查链接和网络连接"
+  },
+  "download.page_failed": {
+    "en": "Unable to read the page. Check that yt-dlp is installed and the website and link are supported",
+    "zh-CN": "网页解析失败；请确认 yt-dlp 已安装、网站受支持且链接可访问"
+  },
+  "download.quota_exceeded": {
+    "en": "The media file exceeds your remaining drive space",
+    "zh-CN": "媒体文件超过剩余配额"
+  },
+  "download.temp_failed": {
+    "en": "Unable to create the temporary download file",
+    "zh-CN": "无法创建下载临时文件"
+  },
+  "download.interrupted": {
+    "en": "The media download was interrupted. The file was not saved",
+    "zh-CN": "媒体下载中断，文件未保存"
+  },
+  "download.write_failed": {
+    "en": "Unable to write the media file",
+    "zh-CN": "写入媒体文件失败"
+  },
+  "download.empty": {
+    "en": "The media link returned an empty file",
+    "zh-CN": "媒体地址返回空文件"
+  },
+  "download.save_failed": {
+    "en": "Unable to save the media file",
+    "zh-CN": "保存媒体文件失败"
+  },
+  "download.transcode_timeout": {
+    "en": "Media conversion timed out",
+    "zh-CN": "媒体转码超时"
+  },
+  "download.transcode_failed": {
+    "en": "Media conversion failed. The task was not marked complete",
+    "zh-CN": "媒体转码失败，未保存为成功任务"
+  },
+  "download.output_missing": {
+    "en": "The converted media file was not found",
+    "zh-CN": "转码产物不存在"
+  },
+  "download.output_invalid": {
+    "en": "The converted file is empty or exceeds your remaining drive space",
+    "zh-CN": "转码产物为空或超过剩余配额"
+  },
+  "download.cleanup_failed": {
+    "en": "Unable to clean up the temporary media input",
+    "zh-CN": "无法清理媒体输入临时文件"
+  },
+  "download.result_failed": {
+    "en": "Unable to save the task result",
+    "zh-CN": "无法保存任务产物"
+  },
+  "service.enabled": {
+    "zh-CN": "已开启子服务【{{service}}】",
+    "en": "{{service}} has been enabled"
+  },
+  "service.disabled_released": {
+    "zh-CN": "已关闭子服务【{{service}}】并回收资源",
+    "en": "{{service}} has been disabled and its resources released"
+  },
+  "service.evicted": {
+    "zh-CN": "已强制中断 {{email}} 的占用并停止容器释放显存",
+    "en": "Ended {{email}}'s session and stopped the container to free GPU memory"
+  },
+  "service.lock_reset": {
+    "zh-CN": "已重置【{{service}}】占用锁并停止容器",
+    "en": "Released {{service}} and stopped its container"
+  },
+  "activity.service_ended": {
+    "zh-CN": "已主动结束 {{service}} 并释放显卡显存",
+    "en": "Ended {{service}} and released GPU memory"
+  },
+  "activity.workspace_mounted": {
+    "zh-CN": "已锁定并挂载个人工作区 ({{path}})",
+    "en": "Claimed and mounted a personal workspace ({{path}})"
+  },
+  "activity.room_watching": {
+    "zh-CN": "正在放映室 #{{room}} 观看视频",
+    "en": "Watching a video in room #{{room}}"
+  },
+  "applio.start_failed_detail": {
+    "zh-CN": "Applio 启动失败：{{detail}}",
+    "en": "Applio failed to start: {{detail}}"
+  },
+  "room.stream_failed": {
+    "zh-CN": "读取网盘视频流失败",
+    "en": "Unable to read the video stream from Drive"
+  },
+  "auth.account_create_failed": {
+    "zh-CN": "创建好友账号失败",
+    "en": "Unable to create your friend's account"
+  },
+  "drive.connection_failed": {
+    "zh-CN": "连接网盘子服务失败",
+    "en": "Unable to connect to Drive"
+  },
+  "model.publish_failed": {
+    "zh-CN": "无法发布模型",
+    "en": "Unable to publish the model"
+  },
+  "model.downloader_failed": {
+    "zh-CN": "无法调用 Applio 模型下载器",
+    "en": "Unable to start the Applio model downloader"
+  },
+  "storage.cleanup_failed": {
+    "zh-CN": "清理暂存文件失败",
+    "en": "Unable to clean up the temporary file"
+  },
+  "storage.publish_failed": {
+    "zh-CN": "发布文件失败",
+    "en": "Unable to publish the file"
+  },
+  "drive.read_failed": {
+    "zh-CN": "读取目录失败",
+    "en": "Unable to read the folder"
+  },
+  "drive.delete_folder_failed": {
+    "zh-CN": "删除目录失败",
+    "en": "Unable to delete the folder"
+  },
+  "drive.delete_file_failed": {
+    "zh-CN": "删除文件失败",
+    "en": "Unable to delete the file"
+  },
+  "upload.session_save_failed": {
+    "zh-CN": "保存上传会话失败",
+    "en": "Unable to save the upload session"
+  },
+  "upload.chunk_create_failed": {
+    "zh-CN": "创建分片失败",
+    "en": "Unable to create the upload chunk"
+  },
+  "upload.stream_interrupted": {
+    "zh-CN": "读取网络流中断",
+    "en": "The upload stream was interrupted"
+  },
+  "upload.chunk_write_failed": {
+    "zh-CN": "写入分片失败",
+    "en": "Unable to write the upload chunk"
+  },
+  "drive.create_failed": {
+    "zh-CN": "创建目标文件失败",
+    "en": "Unable to create the destination file"
+  },
+  "drive.rename_failed": {
+    "zh-CN": "重命名失败",
+    "en": "Unable to rename the file or folder"
+  },
+  "drive.copy_failed": {
+    "zh-CN": "复制文件失败",
+    "en": "Unable to copy the file"
+  },
+  "drive.hash_failed": {
+    "zh-CN": "计算文件校验值失败",
+    "en": "Unable to calculate the file checksum"
+  },
+  "share.create_failed": {
+    "zh-CN": "创建分享链接失败",
+    "en": "Unable to create the share link"
+  },
+  "container.builtin": {
+    "zh-CN": "由主服务提供",
+    "en": "Provided by the main service"
+  },
+  "container.native_running": {
+    "zh-CN": "宿主机运行中",
+    "en": "Running on the host"
+  },
+  "container.native_stopped": {
+    "zh-CN": "宿主机未运行",
+    "en": "Not running on the host"
+  },
+  "container.missing": {
+    "zh-CN": "容器尚未创建",
+    "en": "The container has not been created"
+  },
+  "container.raw": {
+    "zh-CN": "{{detail}}",
+    "en": "{{detail}}"
+  },
+  "container.stats_unavailable": {
+    "zh-CN": "{{status}}（资源统计暂不可用）",
+    "en": "{{status}} (resource statistics unavailable)"
+  },
+  "applio.state_starting": {
+    "zh-CN": "正在启动 Applio",
+    "en": "Starting Applio"
+  },
+  "applio.state_stopped": {
+    "zh-CN": "Applio 尚未启动",
+    "en": "Applio has not started"
+  },
+  "applio.state_unknown": {
+    "zh-CN": "无法确认 Applio 状态",
+    "en": "Unable to check the Applio status"
+  },
+  "applio.state_failed": {
+    "zh-CN": "Applio 启动失败",
+    "en": "Applio failed to start"
+  },
+  "applio.state_running": {
+    "zh-CN": "Applio 运行中",
+    "en": "Applio is running"
+  },
+  "applio.state_initializing": {
+    "zh-CN": "正在初始化 Applio 界面",
+    "en": "Initializing the Applio interface"
+  },
+  "applio.ready": {
+    "zh-CN": "Applio 已就绪",
+    "en": "Applio is ready"
+  },
+  "applio.waiting_ui": {
+    "zh-CN": "容器已运行，正在下载必要资源或等待界面就绪",
+    "en": "The container is running and downloading required resources or waiting for the interface"
+  },
+  "applio.workspace_prepared": {
+    "zh-CN": "Applio 工作区目录已准备",
+    "en": "The Applio workspace folder is ready"
+  },
+  "applio.preparing_image": {
+    "zh-CN": "正在准备 Applio 镜像，首次构建或下载可能需要较长时间",
+    "en": "Preparing the Applio image. The first build or download may take a while"
+  },
+  "applio.starting_container": {
+    "zh-CN": "正在启动 Applio 容器",
+    "en": "Starting the Applio container"
+  },
+  "applio.initializing": {
+    "zh-CN": "Applio 容器已启动，正在初始化模型和界面",
+    "en": "The Applio container has started and is initializing the models and interface"
+  },
+  "applio.restarting": {
+    "zh-CN": "Applio 容器已重启，正在等待界面就绪",
+    "en": "The Applio container has restarted. Waiting for the interface"
+  },
+  "applio.memory_released": {
+    "zh-CN": "工坊已停止，显存已释放",
+    "en": "The workspace has stopped and GPU memory has been released"
+  },
+  "room.created": {
+    "zh-CN": "房间 #{{room}} 已创建，通过邀请链接邀请好友一起看。",
+    "en": "Room #{{room}} is ready. Invite friends using its invitation link."
+  },
+  "room.video_switched": {
+    "zh-CN": "{{email}} 切换了视频: {{source}}",
+    "en": "{{email}} changed the video: {{source}}"
+  },
+  "service.drive.name": {
+    "zh-CN": "个人网盘",
+    "en": "My Drive"
+  },
+  "service.drive.description": {
+    "zh-CN": "日常文件存储、大文件分片续传与短期分享链接",
+    "en": "Store files, resume large uploads, and share files with expiring links"
+  },
+  "service.applio.name": {
+    "zh-CN": "Applio",
+    "en": "Applio"
+  },
+  "service.applio.description": {
+    "zh-CN": "原生语音转换、模型训练与模型共享，一次供一人使用",
+    "en": "Voice conversion, model training, and model sharing, one person at a time"
+  },
+  "service.downloader.name": {
+    "zh-CN": "媒体下载",
+    "en": "Media downloads"
+  },
+  "service.downloader.description": {
+    "zh-CN": "解析网页音视频或直链，直接保存到网盘或 Applio 音频目录",
+    "en": "Download audio and video from websites or direct links to Drive or Applio"
+  },
+  "service.watch_party.name": {
+    "zh-CN": "一起看放映室",
+    "en": "Watch together"
+  },
+  "service.watch_party.description": {
+    "zh-CN": "通过 6 位房间号或链接邀请好友，同步播放网盘视频并实时聊天",
+    "en": "Invite friends with a room link to watch videos in sync and chat"
+  },
+  "service.toolbox.name": {
+    "zh-CN": "常用工具箱",
+    "en": "Toolbox"
+  },
+  "service.toolbox.description": {
+    "zh-CN": "音频混音裁剪、格式转换、图片压缩去隐私、二维码生成与日常编码工具",
+    "en": "Mix and trim audio, convert files, compress images, remove metadata, and use data tools"
+  },
+  "activity.admin_controlled": {
+    "zh-CN": "管理员对 {{service}} 执行 {{action}}",
+    "en": "Administrator ran {{action}} on {{service}}"
+  },
+  "activity.auto_suspended": {
+    "zh-CN": "因连续 {{minutes}} 分钟无操作，系统已自动休眠该服务并释放显存",
+    "en": "The service was stopped after {{minutes}} idle minutes to free GPU memory"
+  },
+  "activity.room_created": {
+    "zh-CN": "创建了放映室 #{{room}} ({{title}})",
+    "en": "Created screening room #{{room}} ({{title}})"
+  },
+  "room.default_title": {
+    "zh-CN": "{{email}} 的房间",
+    "en": "{{email}}'s room"
+  },
+  "container.controlled": {
+    "zh-CN": "容器 {{container}} 已执行 {{action}}",
+    "en": "Ran {{action}} on container {{container}}"
+  },
+  "storage.saved": {
+    "en": "Saved to your drive",
+    "zh-CN": "已保存到网盘"
+  },
+  "model.published": {
+    "en": "The model is public. Other users have read-only access",
+    "zh-CN": "模型已加入公共模型库，其他用户只读使用"
+  },
+  "model.withdrawn": {
+    "en": "The model is private again. Your personal copy has been kept",
+    "zh-CN": "已撤回公开，个人模型保留"
+  },
+  "model.downloaded": {
+    "en": "The model was downloaded to your workspace. You can make it public from the model library",
+    "zh-CN": "模型已下载到个人工作区，可在模型库中主动设为公开"
+  },
+  "document.install_required": {
+    "en": "The document conversion environment is not ready. Install the project's document dependencies",
+    "zh-CN": "项目文档转换环境未就绪，请安装项目文档依赖。"
+  },
+  "document.saved": {
+    "en": "Document conversion is complete. Saved to downloads in your drive",
+    "zh-CN": "文档转换完成，已保存至个人网盘 downloads。"
+  },
+  "document.notice": {
+    "en": "Text and basic headings, paragraphs, lists, and tables are retained. Images, complex layouts, headers, footers, and fine styling may change. Word input must be DOCX. Scanned PDFs do not support OCR",
+    "zh-CN": "保留文字和基本标题、段落、列表、表格；图片、复杂版式、页眉页脚及精细样式可能改变。Word 仅支持 DOCX；扫描 PDF 不支持 OCR。"
+  },
+  "activity.document_completed": {
+    "en": "Converted a document: {{filename}}",
+    "zh-CN": "完成文档转换：{{filename}}"
+  },
+  "download.proxy_start_failed": {
+    "en": "Unable to start the media download proxy",
+    "zh-CN": "无法启动媒体出网代理"
+  },
+  "drive.quota_full": {
+    "zh-CN": "个人网盘配额已用完",
+    "en": "Your drive quota has been used up"
+  },
+  "download.output_prepare_failed": {
+    "zh-CN": "无法准备转码产物",
+    "en": "Unable to prepare the converted file"
+  },
+  "auth.account_exists": {
+    "en": "This email already has an account. Manage it from the accounts page",
+    "zh-CN": "该邮箱账号已存在，请在账号管理中操作"
+  },
+  "conversion.result_inaccessible": {
+    "en": "The conversion result was not found or is not available to this account",
+    "zh-CN": "转换结果不存在或不属于当前账号"
+  }
+}

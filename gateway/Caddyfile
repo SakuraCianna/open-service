@@ -1,26 +1,6 @@
-# ============================================================================
-# Open-Service Caddy 统一网关配置（配合 Tailscale Funnel HTTPS 转发）
-# ============================================================================
+# Tailscale Funnel terminates public HTTPS; the core owns all HTTP/WS authorization.
 :80 {
-    # 1. 免登录公开分享提取页与公开下载接口（最晚7天过期，跳过鉴权）
-    @public_share {
-        path /s/* /api/public/share/* /api/auth/* /api/health
-    }
-    handle @public_share {
-        reverse_proxy open-service-core:3000
-    }
-
-    # 2. Applio AI 语音工坊子服务（受主服务 ForwardAuth + 单人独占锁双重保护）
-    handle_path /applio/* {
-        forward_auth open-service-core:3000 {
-            uri /api/auth/verify
-            copy_headers X-Auth-Email X-Auth-Role X-Auth-Storage-Dir X-Auth-Quota-GB
-        }
-        reverse_proxy open-service-applio:7860
-    }
-
-    # 3. 默认门户、实时监控、管理员控制台与网盘子服务路由
-    handle {
-        reverse_proxy open-service-core:3000
-    }
+    @internal path /internal/* /api/drive/internal/*
+    respond @internal 404
+    reverse_proxy open-service-core:3000
 }

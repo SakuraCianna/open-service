@@ -1,25 +1,37 @@
-# ============================================================================
-# 子服务 2：Applio AI 语音工坊（内置 UVR5 人声伴奏分离插件 + 单人独占 GPU 沙盒）
-# ============================================================================
+# Optional manual launch template. Normal launches are created by the core for the lock owner.
+name: open-service
+
 services:
   open-service-applio:
-    image: ${APPLIO_IMAGE:-iahispano/applio:latest}
+    image: ${APPLIO_IMAGE:-open-service-applio:3.7.1}
+    build:
+      context: ../..
+      dockerfile: services/applio/Dockerfile
     container_name: open-service-applio
     restart: "no"
+    profiles: [manual]
+    working_dir: /app
     entrypoint: ["/bin/sh", "/app/entrypoint-sandbox.sh"]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    labels:
+      open-service.user: ${APPLIO_USER_STORAGE_DIR:?Set an existing user storage directory}
+      open-service.managed: "true"
     environment:
       - GRADIO_SERVER_NAME=0.0.0.0
       - GRADIO_SERVER_PORT=7860
       - GRADIO_ROOT_PATH=/applio/gradio
       - UVR_OUTPUT_DIR=/app/assets/audios
-    ports:
-      - "127.0.0.1:7860:7860"
+      - TMPDIR=/workspace/.runtime/tmp
+      - TMP=/workspace/.runtime/tmp
+      - TEMP=/workspace/.runtime/tmp
+      - PYTHONDONTWRITEBYTECODE=1
     volumes:
       - ./entrypoint-sandbox.sh:/app/entrypoint-sandbox.sh:ro
-      - ../../storage:/app/storage
-      - ../../storage/public/applio_pretrained:/app/rvc/models/pretraineds:ro
-      - ../../storage/public/uvr5_models:/app/rvc/models/uvr5:ro
-      - ../../storage/public/applio_plugins:/app/tabs/plugins/installed:ro
+      - ./bootstrap.py:/app/open_service_bootstrap.py:ro
+      - ../../storage/users/${APPLIO_USER_STORAGE_DIR}/applio:/workspace
+      - ../../storage/users/${APPLIO_USER_STORAGE_DIR}/applio/models:/app/logs
+      - ../../storage/public:/public:ro
     deploy:
       resources:
         reservations:

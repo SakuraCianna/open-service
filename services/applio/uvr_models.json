@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "default_model": "anvuew-ft1",
+  "models": [
+    {
+      "id": "anvuew-ft1",
+      "name": "BS-RoFormer ft1 (anvuew)",
+      "filename": "bs_roformer_ft1_anvuew_sdr_12.55.ckpt",
+      "config_filename": "bs_roformer_ft1_anvuew.yaml",
+      "weight_size": 204493312,
+      "config_size": 1969,
+      "weight_sha256": "60347271e8493fdff28ef558c3b2297afb869a1f4462594ed548038264bec395",
+      "config_sha256": "033e57abee226a480ef410e0631b9fe00e8b7bc9a3bb5fe55659d0b43a238701",
+      "license": "GPL-3.0",
+      "repository": "anvuew/BS-RoFormer",
+      "revision": "24988f47270cb3529b62c4f3bbb8234f4586de9b",
+      "download_url": "https://huggingface.co/anvuew/BS-RoFormer/resolve/24988f47270cb3529b62c4f3bbb8234f4586de9b/bs_roformer_ft1_anvuew_sdr_12.55.ckpt",
+      "config_url": "https://huggingface.co/anvuew/BS-RoFormer/resolve/24988f47270cb3529b62c4f3bbb8234f4586de9b/config.yaml",
+      "attribution_filename": "bs_roformer_ft1_anvuew.README.md",
+      "attribution_size": 78,
+      "attribution_sha256": "b58264c1896d6e22972579a3a5ab6139ca6e40c74d6c777428e5280531ca6379",
+      "attribution_url": "https://huggingface.co/anvuew/BS-RoFormer/resolve/24988f47270cb3529b62c4f3bbb8234f4586de9b/README.md"
+    }
+  ]
+}

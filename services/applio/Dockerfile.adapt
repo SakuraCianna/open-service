@@ -1,0 +1,14 @@
+# Reuse this project's locally built runtime for source-only changes.
+ARG APPLIO_BASE_IMAGE=open-service-applio:3.7.1
+FROM ${APPLIO_BASE_IMAGE}
+COPY services/applio/upstream/requirements*.txt /app/.build/requirements/
+RUN python -B -c "from pathlib import Path; old=Path('/app/requirements'); new=Path('/app/.build/requirements'); names={p.name for p in new.glob('requirements*.txt')}; assert names == {p.name for p in old.glob('requirements*.txt')} and all((old/name).read_bytes() == (new/name).read_bytes() for name in names), 'Dependencies changed: rebuild with services/applio/Dockerfile'"
+COPY services/applio/uvr/ /app/.build/uvr/
+RUN python -B /app/.build/uvr/dependency_manifest.py /app/.build/uvr
+COPY services/applio/upstream/ /app/
+RUN /app/.venv/bin/python -B /app/assets/i18n/patch_gradio.py \
+    && /app/.venv/bin/python -B -c "from assets.i18n.managed import validate_assets; validate_assets()"
+COPY services/applio/uvr_models.json /app/uvr_models.json
+COPY services/applio/uvr/ /app/uvr/
+COPY gateway/web/public/fonts/ /app/assets/ui/fonts/
+COPY gateway/web/src/fonts.css /app/assets/ui/fonts.css

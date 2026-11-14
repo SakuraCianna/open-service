@@ -1,0 +1,3 @@
+# Linux x86_64 / CPython 3.12 overlay; hashes verified against official PyPI.
+Cython==3.3.1 --hash=sha256:215669fd0ce792080cd4d0748db7e1e31f424b6706a6220d08339895e6a3a03a
+wheel==0.48.0 --hash=sha256:3217dcc807155e45db462d7ef2431f5ddda0d7273b700d05a67b271ceb1287ab
