@@ -1,6 +1,6 @@
 import { tr, msg, apiMessage, displayMessage, useLocale } from "../i18n";
-import React, { useEffect, useState } from 'react';
-import { DownloadCloud, Music, Video, Mic2, RefreshCw, FolderOpen } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { DownloadCloud, Music, Video, Mic2, RefreshCw, FolderOpen, AudioLines, Tv } from 'lucide-react';
 
 interface ExtractTask {
   id: string;
@@ -17,11 +17,14 @@ interface ExtractTask {
 }
 
 interface Props {
+  userEmail: string;
   notify: (type: 'ok' | 'err', text: string) => void;
   onOpenDriveFolder: (folder: string) => void;
+  onWatchVideo: (path: string) => void;
+  onUseUVR: (path: string) => void;
 }
 
-export const DownloaderView: React.FC<Props> = ({ notify, onOpenDriveFolder }) => {
+export const DownloaderView: React.FC<Props> = ({ userEmail, notify, onOpenDriveFolder, onWatchVideo, onUseUVR }) => {
   useLocale();
   const [url, setUrl] = useState('');
   const [formatMode, setFormatMode] = useState<
@@ -29,43 +32,81 @@ export const DownloaderView: React.FC<Props> = ({ notify, onOpenDriveFolder }) =
   >('wav_applio');
   const [tasks, setTasks] = useState<ExtractTask[]>([]);
   const [submitting, setSubmitting] = useState(false);
+  const mounted = useRef(false);
+  const owner = useRef(userEmail);
+  owner.current = userEmail;
+  const requests = useRef(new Set<AbortController>());
+  const listingRequest = useRef<AbortController | null>(null);
+  const submitRequest = useRef<AbortController | null>(null);
 
-  const loadTasks = async () => {
+  const loadTasks = async (force = false) => {
+    if (listingRequest.current && !listingRequest.current.signal.aborted) {
+      if (!force) return;
+      listingRequest.current.abort();
+    }
+    const controller = new AbortController();
+    listingRequest.current = controller;
+    requests.current.add(controller);
     try {
-      const res = await fetch('/api/downloader/tasks');
+      const res = await fetch('/api/downloader/tasks', { signal: controller.signal });
       if (res.ok) {
-        setTasks(await res.json());
+        const data = await res.json();
+        if (mounted.current && !controller.signal.aborted && owner.current === userEmail) setTasks(data);
       }
-    } catch {}
+    } catch {} finally {
+      requests.current.delete(controller);
+      if (listingRequest.current === controller) listingRequest.current = null;
+    }
   };
 
   useEffect(() => {
-    loadTasks();
+    mounted.current = true;
+    setTasks([]);
+    setUrl('');
+    setSubmitting(false);
+    void loadTasks();
     const timer = setInterval(loadTasks, 3000);
-    return () => clearInterval(timer);
-  }, []);
+    return () => {
+      mounted.current = false;
+      clearInterval(timer);
+      for (const controller of requests.current) controller.abort();
+      requests.current.clear();
+      listingRequest.current = null;
+      submitRequest.current = null;
+    };
+  }, [userEmail]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!url.trim()) return;
+    if (!url.trim() || submitRequest.current) return;
+    const controller = new AbortController();
+    submitRequest.current = controller;
+    requests.current.add(controller);
+    const current = () => mounted.current && !controller.signal.aborted && owner.current === userEmail;
     setSubmitting(true);
     try {
       const res = await fetch('/api/downloader/tasks', {
         method: 'POST',
+        signal: controller.signal,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ url: url.trim(), format_mode: formatMode }),
       });
       const data = await res.json();
+      if (!current()) return;
       if (!res.ok) {
         throw new Error(apiMessage(data) || msg("downloader.text_fc2c7ae8c4"));
       }
       setUrl('');
-      loadTasks();
+      void loadTasks(true);
       notify('ok', msg("downloader.text_75563edb68"));
     } catch (err: any) {
-      notify('err', err.message);
+      if (current()) notify('err', err.message);
     } finally {
-      setSubmitting(false);
+      requests.current.delete(controller);
+      if (submitRequest.current === controller) {
+        submitRequest.current = null;
+        if (current()) setSubmitting(false);
+      }
     }
   };
 
@@ -75,13 +116,13 @@ export const DownloaderView: React.FC<Props> = ({ notify, onOpenDriveFolder }) =
         <div>
           <h2 className="text-lg font-medium text-[#1F1F1F] flex items-center gap-2">
             <DownloadCloud className="w-5 h-5 text-[#0B57D0]" />{tr("downloader.text_098aee1357")}</h2>
-          <p className="text-xs text-[#444746] mt-1">{tr("downloader.text_b47af8ec49")}</p>
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             <button
               type="button"
+              aria-pressed={formatMode === 'wav_applio'}
               onClick={() => setFormatMode('wav_applio')}
               className={`p-3.5 rounded-2xl border text-left transition cursor-pointer ${
                 formatMode === 'wav_applio'
@@ -90,12 +131,13 @@ export const DownloaderView: React.FC<Props> = ({ notify, onOpenDriveFolder }) =
               }`}
             >
               <div className="flex items-center gap-2 text-xs font-medium text-[#041E49]">
-                <Mic2 className="w-4 h-4 text-[#0B57D0]" />{tr("downloader.text_966a6457df")}</div>
-              <p className="text-[11px] text-[#444746] mt-1">{tr("downloader.text_9b9c6bd9a5")}{' '}<code className="font-mono-google">applio/audios</code>{tr("downloader.text_e668f286c1")}</p>
+                <Mic2 className="w-4 h-4 text-[#0B57D0]" />{tr('downloader.formatWav')}</div>
+              <span className="mt-3 inline-block max-w-full truncate rounded-lg bg-white/80 px-2 py-1 font-mono-google text-[11px] text-[#5F6368]">applio/audios</span>
             </button>
 
             <button
               type="button"
+              aria-pressed={formatMode === 'mp3_320k'}
               onClick={() => setFormatMode('mp3_320k')}
               className={`p-3.5 rounded-2xl border text-left transition cursor-pointer ${
                 formatMode === 'mp3_320k'
@@ -104,13 +146,13 @@ export const DownloaderView: React.FC<Props> = ({ notify, onOpenDriveFolder }) =
               }`}
             >
               <div className="flex items-center gap-2 text-xs font-medium text-[#1F1F1F]">
-                <Music className="w-4 h-4 text-[#0B57D0]" />{tr("downloader.text_9f80a21487")}</div>
-              <p className="text-[11px] text-[#444746] mt-1">{tr("downloader.text_fe91be586e")}{' '}<code className="font-mono-google">downloads/</code>
-              </p>
+                <Music className="w-4 h-4 text-[#0B57D0]" />{tr('downloader.formatMp3')}</div>
+              <span className="mt-3 inline-block rounded-lg bg-white/80 px-2 py-1 font-mono-google text-[11px] text-[#5F6368]">downloads</span>
             </button>
 
             <button
               type="button"
+              aria-pressed={formatMode === 'flac'}
               onClick={() => setFormatMode('flac')}
               className={`p-3.5 rounded-2xl border text-left transition cursor-pointer ${
                 formatMode === 'flac'
@@ -119,13 +161,13 @@ export const DownloaderView: React.FC<Props> = ({ notify, onOpenDriveFolder }) =
               }`}
             >
               <div className="flex items-center gap-2 text-xs font-medium text-[#1F1F1F]">
-                <Music className="w-4 h-4 text-[#34A853]" />{tr("downloader.text_bede0a4fba")}</div>
-              <p className="text-[11px] text-[#444746] mt-1">{tr("downloader.text_ecbcb64e05")}{' '}<code className="font-mono-google">downloads/</code>
-              </p>
+                <Music className="w-4 h-4 text-[#34A853]" />{tr('downloader.formatFlac')}</div>
+              <span className="mt-3 inline-block rounded-lg bg-white/80 px-2 py-1 font-mono-google text-[11px] text-[#5F6368]">downloads</span>
             </button>
 
             <button
               type="button"
+              aria-pressed={formatMode === 'mp4_best'}
               onClick={() => setFormatMode('mp4_best')}
               className={`p-3.5 rounded-2xl border text-left transition cursor-pointer ${
                 formatMode === 'mp4_best'
@@ -134,8 +176,8 @@ export const DownloaderView: React.FC<Props> = ({ notify, onOpenDriveFolder }) =
               }`}
             >
               <div className="flex items-center gap-2 text-xs font-medium text-[#1F1F1F]">
-                <Video className="w-4 h-4 text-[#EA4335]" />{tr("downloader.text_ab5c34012d")}</div>
-              <p className="text-[11px] text-[#444746] mt-1">{tr("downloader.text_9b9c6bd9a5")}{' '}<code className="font-mono-google">downloads/</code>{tr("downloader.text_fc4cb66858")}</p>
+                <Video className="w-4 h-4 text-[#EA4335]" />{tr('downloader.formatMp4')}</div>
+              <span className="mt-3 inline-block rounded-lg bg-white/80 px-2 py-1 font-mono-google text-[11px] text-[#5F6368]">downloads</span>
             </button>
           </div>
 
@@ -164,7 +206,7 @@ export const DownloaderView: React.FC<Props> = ({ notify, onOpenDriveFolder }) =
         <div className="flex items-center justify-between">
           <h3 className="text-base font-medium text-[#1F1F1F]">{tr("downloader.text_2f3104ef7d")}</h3>
           <button
-            onClick={loadTasks}
+            onClick={() => { void loadTasks(true); }}
             className="text-xs text-[#0B57D0] inline-flex items-center gap-1 hover:underline cursor-pointer"
           >
             <RefreshCw className="w-3.5 h-3.5" />{tr("downloader.text_aee8874341")}</button>
@@ -174,7 +216,10 @@ export const DownloaderView: React.FC<Props> = ({ notify, onOpenDriveFolder }) =
           <div className="py-10 text-center text-xs text-[#747775]">{tr("downloader.text_c5cd70380d")}</div>
         ) : (
           <div className="space-y-3">
-            {tasks.map((t) => (
+            {tasks.map((t) => {
+              const output = t.status === 'completed' && t.user_email === userEmail && t.output_file
+                && !/[\\:\0]/.test(t.output_file) && t.output_file.split('/').every((part) => part && part !== '.' && part !== '..') ? t.output_file : null;
+              return (
               <div
                 key={t.id}
                 className="rounded-2xl border border-[#E1E3E1] bg-[#F8FAFD] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
@@ -192,19 +237,23 @@ export const DownloaderView: React.FC<Props> = ({ notify, onOpenDriveFolder }) =
                     >
                       {t.status === 'completed' ? tr("downloader.text_f28461bb49") : t.status === 'error' ? tr("downloader.text_28384d7afd") : t.status === 'queued' ? tr("downloader.text_d6f766f2ad") : tr("downloader.text_dc9591e56d")}
                     </span>
-                    <span className="font-mono-google text-[#444746] truncate">{t.url}</span>
+                    <span title={t.url} className="text-[#444746] truncate">{t.output_file?.split('/').pop() || t.url}</span>
                   </div>
                   <div className="text-xs text-[#1F1F1F]">{displayMessage(apiMessage(t, 'progress'))}</div>
+                  {t.user_email !== userEmail && <p className="truncate text-[11px] text-[#747775]">{t.user_email}</p>}
                 </div>
 
-                <button
-                  onClick={() => onOpenDriveFolder(t.target_folder)}
-                  className="px-4 py-2 rounded-full bg-white border border-[#E1E3E1] hover:bg-[#F0F4F9] text-xs font-medium inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
-                >
-                  <FolderOpen className="w-3.5 h-3.5 text-[#0B57D0]" />{tr("downloader.text_17135ca56a")}{t.target_folder})
-                </button>
+                {output && <div className="flex shrink-0 items-center gap-2 self-end sm:self-auto">
+                  {t.format_mode === 'wav_applio' && output.startsWith('applio/audios/') && /\.wav$/i.test(output)
+                    && <button type="button" onClick={() => onUseUVR(output)} className="inline-flex items-center gap-1.5 rounded-full bg-[#D3E3FD] px-3.5 py-2 text-xs font-medium text-[#041E49]"><AudioLines className="h-4 w-4" />{tr('downloader.useUVR')}</button>}
+                  {t.format_mode === 'mp4_best' && /\.mp4$/i.test(output)
+                    && <button type="button" onClick={() => onWatchVideo(output)} className="inline-flex items-center gap-1.5 rounded-full bg-[#D3E3FD] px-3.5 py-2 text-xs font-medium text-[#041E49]"><Tv className="h-4 w-4" />{tr('downloader.watchVideo')}</button>}
+                  <button type="button" title={tr('downloader.openFolder')} aria-label={tr('downloader.openFolder')}
+                    onClick={() => onOpenDriveFolder(output.split('/').slice(0, -1).join('/'))}
+                    className="rounded-full p-2.5 text-[#0B57D0] hover:bg-[#E8F0FE]"><FolderOpen className="h-4 w-4" /></button>
+                </div>}
               </div>
-            ))}
+            );})}
           </div>
         )}
       </div>

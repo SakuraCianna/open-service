@@ -91,6 +91,22 @@ def personal_audio_choices():
     return sorted(result)
 
 
+def portal_audio_choice(relative):
+    """Resolve portal input through the same checked choices as the picker."""
+    prefix = "applio/audios/"
+    if not isinstance(relative, str) or not relative.startswith(prefix):
+        raise UvrError("input_invalid")
+    parts = relative[len(prefix):].split("/")
+    if any(not part or part in (".", "..") or any(char in part for char in "\\:\x00") for part in parts):
+        raise UvrError("input_invalid")
+    choices = personal_audio_choices()
+    for label, value in choices:
+        if label.replace(os.sep, "/") == "/".join(parts):
+            choose_input(None, value)
+            return choices, value
+    raise UvrError("input_invalid")
+
+
 def choose_input(uploaded, personal):
     if bool(uploaded) == bool(personal):
         raise UvrError("choose_audio")

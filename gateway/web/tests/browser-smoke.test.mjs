@@ -178,10 +178,21 @@ test('isolated browser regression: directory, upload/logout, locale, preview and
       let status = 200;
       let contentType = 'application/json';
       try {
-        if (url.pathname.startsWith('/applio/gradio/')) { data = '<html><body>Isolated native Applio<input id="applio-draft" aria-label="推理草稿"></body></html>'; contentType = 'text/html'; }
+        if (url.pathname.startsWith('/applio/gradio/')) {
+          data = `<html><body>Isolated native Applio<input id="applio-draft" aria-label="推理草稿"><script>
+            addEventListener('message',event=>{
+              if(event.source!==parent||event.origin!==location.origin||event.data?.type!=='open-service:uvr-select')return;
+              window.selectedAudio=event.data.path;
+              parent.postMessage({type:'open-service:uvr-selected',requestId:event.data.requestId,ok:true},location.origin);
+            });</script></body></html>`;
+          contentType = 'text/html';
+        }
         else if (url.pathname === '/api/auth/me') { data = loggedOut ? { error: 'logged out' } : currentUser; status = loggedOut ? 401 : 200; }
         else if (url.pathname === '/api/auth/logout') { loggedOut = true; }
         else if (url.pathname === '/api/auth/login') { currentUser = userB; loggedOut = false; data = { user: currentUser }; }
+        else if (url.pathname === '/api/downloader/tasks') {
+          data = [{ id: 'completed-wav', user_email: currentUser.email, url: 'https://example.invalid/audio', format_mode: 'wav_applio', target_folder: 'applio/audios', status: 'completed', progress_msg: '', output_file: 'applio/audios/downloaded(1).wav', created_at: 0 }];
+        }
         else if (url.pathname === '/api/monitor/snapshot') { snapshotRequests++; data = { ...snapshot, services: services() }; }
         else if (/^\/api\/admin\/services\/[^/]+\/control$/.test(url.pathname)) {
           const id = url.pathname.split('/')[4];
@@ -471,12 +482,13 @@ test('isolated browser regression: directory, upload/logout, locale, preview and
     await click('模型共享');
     await waitFor(`document.querySelector('#applio-model-sharing') !== null`);
     assert.equal(await evaluate(`document.querySelector('iframe') === window.__nativeApplioFrame`), true, 'Opening sharing must preserve the native app frame');
-    await waitFor(`document.body.innerText.includes('训练/上传模型 · 私有')`);
-    assert.equal(await evaluate(`[...document.querySelectorAll('button')].filter(node => node.textContent.trim() === '设为公开').length`), 1);
-    await click('设为公开');
-    await waitFor(`document.body.innerText.includes('撤回公开')`);
-    await click('撤回公开');
-    await waitFor(`document.body.innerText.includes('设为公开')`);
+    await waitFor(`document.querySelectorAll('[data-model-group]').length === 2`);
+    assert.equal(await evaluate(`document.querySelectorAll('[data-model-key] [role="switch"]').length`), 1);
+    assert.equal(await evaluate(`document.querySelector('[data-model-group="public"] [role="switch"]')`), null);
+    await evaluate(`document.querySelector('[data-model-key="personal:applio/models/downloaded/voice.pth"] [role="switch"]').click()`);
+    await waitFor(`document.querySelector('[data-model-key="personal:applio/models/downloaded/voice.pth"] [role="switch"]')?.getAttribute('aria-checked') === 'true'`);
+    await evaluate(`document.querySelector('[data-model-key="personal:applio/models/downloaded/voice.pth"] [role="switch"]').click()`);
+    await waitFor(`document.querySelector('[data-model-key="personal:applio/models/downloaded/voice.pth"] [role="switch"]')?.getAttribute('aria-checked') === 'false'`);
     await evaluate(`Object.defineProperty(navigator, 'clipboard', {configurable:true,value:{writeText:async(value)=>{window.__copiedModelPath=value;}}})`);
     await evaluate(`document.querySelector('[data-model-key="personal:applio/models/trained/voice.pth"] button').click()`);
     await waitFor(`window.__copiedModelPath === 'applio/models/trained/voice.pth'`);
@@ -528,6 +540,13 @@ test('isolated browser regression: directory, upload/logout, locale, preview and
     await waitFor(`document.body.innerText.includes('WS monitor update')`);
     await evaluate(`window.__monitorSocket.close()`);
     await waitForMock(() => snapshotRequests > healthySnapshotCount, 'HTTP fallback after WS disconnect');
+    await page.send('Emulation.setDeviceMetricsOverride', { width: 1360, height: 900, deviceScaleFactor: 1, mobile: false });
+    await click('媒体下载');
+    await waitFor(`[...document.querySelectorAll('button')].some(button=>button.textContent.trim()==='去分离人声')`);
+    await click('去分离人声');
+    await waitFor(`document.querySelector('iframe[title="Applio Gradio WebUI"]')?.contentWindow.selectedAudio === 'applio/audios/downloaded(1).wav'`);
+    await waitFor(`document.body.innerText.includes('已在 UVR 中选中音频')`);
+    assert.equal(await evaluate(`document.body.innerText.includes('正在选择音频…')`), false, 'A matching native confirmation consumes the pending handoff');
     assert.deepEqual(apiErrors, []);
     assert.deepEqual(onlineFontRequests, [], 'All font families must load locally');
   } finally {

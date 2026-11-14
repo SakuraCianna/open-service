@@ -80,6 +80,20 @@ class RuntimeTests(unittest.TestCase):
             runtime.choose_input(str(self.input), str(self.input))
         self.assertEqual(runtime.choose_input(str(self.input), None), self.input)
 
+    def test_portal_input_uses_only_checked_personal_audio_choices(self):
+        choices, selected = runtime.portal_audio_choice("applio/audios/中文.wav")
+        self.assertEqual(selected, str(self.input))
+        self.assertIn(("中文.wav", selected), choices)
+        for value in (None, "../outside.wav", "/workspace/audios/中文.wav", "applio/audios/../中文.wav",
+                      "applio/audios/./中文.wav", "applio/audios//中文.wav", "applio/audios/C:\\中文.wav",
+                      "applio/audios/missing.wav", "applio/outputs/中文.wav"):
+            with self.subTest(value=value), self.assertRaises(runtime.UvrError):
+                runtime.portal_audio_choice(value)
+        link = self.workspace / "audios/link.wav"
+        link.symlink_to(self.input)
+        with self.assertRaises(runtime.UvrError):
+            runtime.portal_audio_choice("applio/audios/link.wav")
+
     def test_repeated_outputs_preserve_existing_files_and_remove_payloads(self):
         first = list(runtime.separate(str(self.input), None, "quality", "a"))[-1]
         second = list(runtime.separate(str(self.input), None, "quality", "a"))[-1]

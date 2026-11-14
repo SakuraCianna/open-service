@@ -1,6 +1,6 @@
 import { tr, msg, apiMessage, displayMessage, useLocale } from "../../i18n";
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, Download, FileAudio, LoaderCircle, Music2, Pause, Play, Scissors, Upload, Volume2 } from 'lucide-react';
+import { Check, Download, FileAudio, GripVertical, LoaderCircle, Music2, Pause, Play, Scissors, Upload, Volume2 } from 'lucide-react';
 import type { ListFilesResponse } from '../../types';
 
 type Notify = (type: 'ok' | 'err', text: string) => void;
@@ -10,10 +10,20 @@ interface Props { notify: Notify; onUploadAudio: (file: File) => Promise<{ filen
 const sourceUrl = (path: string) => '/api/drive/download?inline=1&scope=personal&path=' + encodeURIComponent(path);
 const nameOf = (path: string) => path.split('/').pop() || path;
 const time = (seconds: number) => {
-  if (!Number.isFinite(seconds)) return '0:00';
+  if (!Number.isFinite(seconds)) return '00:00';
   const whole = Math.floor(Math.max(0, seconds));
-  return Math.floor(whole / 60) + ':' + String(whole % 60).padStart(2, '0');
+  return String(Math.floor(whole / 60)).padStart(2, '0') + ':' + String(whole % 60).padStart(2, '0');
 };
+export function suggestedAudioName(path: string, operation: Operation, format: string) {
+  const name = nameOf(path);
+  const dot = name.lastIndexOf('.');
+  const stem = dot > 0 ? name.slice(0, dot) : name;
+  const safe = Array.from(`${stem}_${operation}`)
+    .filter((character) => !/[\p{Cc}/\\:<>|"?*]/u.test(character)).slice(0, 100).join('')
+    .replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '').replace(/^\.+|\.+$/g, '');
+  const extension = operation === 'mix_vocal_inst' ? 'mp3' : operation === 'convert' ? format : 'wav';
+  return `${safe || 'media'}.${extension}`;
+}
 const field = 'w-full rounded-xl border border-[#DADCE0] bg-white px-3 py-2.5 text-sm outline-none focus:border-[#0B57D0]';
 
 function useWave(path: string) {
@@ -79,6 +89,11 @@ function Waveform({ wave, total, start, end, current, selectable, loading, error
         {selectable && <rect x={800 * start / duration} y="0" width={800 * (end - start) / duration} height="140" fill="#E8F0FE" />}
         <path d={shape} stroke="#C1CAD8" strokeWidth="1.7" />
         <path d={shape} stroke={accent} strokeWidth="1.7" clipPath={selectable ? 'url(#' + clipId + ')' : undefined} />
+        {selectable && total > 0 && <g fill="#202124" opacity="0.16" pointerEvents="none" data-testid="audio-selection-shades">
+          <rect data-selection-side="before" x="0" y="0" width={800 * ratio(start) / 100} height="140" />
+          <rect data-selection-side="after" x={800 * ratio(end) / 100} y="0" width={800 * (1 - ratio(end) / 100)} height="140" />
+        </g>}
+        {!selectable && <line data-wave-origin="0" x1="0" x2="0" y1="0" y2="140" stroke={accent} strokeWidth="2" />}
       </svg>
       <span className="pointer-events-none absolute inset-y-0 w-px bg-[#202124]" style={{ left: ratio(current) + '%' }} />
       {selectable && total > 0 && (['start', 'end'] as const).map((side) => <button key={side} type="button" data-handle={side}
@@ -91,13 +106,13 @@ function Waveform({ wave, total, start, end, current, selectable, loading, error
             side === 'end' ? Math.min(duration, Math.max(start + 0.05, end + delta)) : end);
         }}>
         <span className="mx-auto block h-full w-0.5 bg-[#0B57D0]" />
-        <span className="absolute left-0 top-1/2 flex h-9 w-4 -translate-y-1/2 items-center justify-center rounded bg-[#0B57D0] text-white">Ⅱ</span>
+        <span className="absolute left-0 top-1/2 flex h-10 w-4 -translate-y-1/2 items-center justify-center rounded-full bg-[#0B57D0] text-white shadow-sm"><GripVertical aria-hidden="true" className="h-4 w-3" /></span>
       </button>)}
       {(loading || !wave) && <div className="pointer-events-none absolute inset-0 flex items-center justify-center gap-2 px-8 text-center text-xs text-[#6B7280]">
         {loading ? <><LoaderCircle className="h-4 w-4 animate-spin" />{tr("audiotools.text_9d963bb68a")}</> : displayMessage(error) || tr("audiotools.text_d176f6b65f")}
       </div>}
     </div>
-    <div className="mt-2 flex justify-between font-mono-google text-[11px] text-[#80868B]">
+    <div data-wave-timeline className="mt-2 flex justify-between font-mono-google text-[11px] text-[#80868B]">
       {[0, 1, 2, 3, 4].map((step) => <span key={step}>{time(duration * step / 4)}</span>)}
     </div>
   </div>;
@@ -132,6 +147,7 @@ export const AudioTools: React.FC<Props> = ({ notify, onUploadAudio, active = tr
   const mixing = operation === 'mix_vocal_inst';
   const duration = first.wave?.duration || metadataDuration;
   const timeline = mixing ? Math.max(duration, second.wave?.duration || 0) : duration;
+  const suggestedName = primary ? suggestedAudioName(primary, operation, format) : '';
   useEffect(() => {
     alive.current = true;
     const controller = new AbortController();
@@ -235,7 +251,9 @@ export const AudioTools: React.FC<Props> = ({ notify, onUploadAudio, active = tr
       </button>)}
     </div>
     <section className="rounded-2xl border border-[#E0E4EB] bg-white p-4 sm:p-6">
-      <div className="mb-5 flex flex-wrap items-center gap-3"><span className="text-sm font-medium">{mixing ? tr("audiotools.text_b6914447e7") : tr("audiotools.text_d84378e7c2")}</span>{picker(0)}</div>
+      <div className="mb-5 flex flex-wrap items-center gap-3"><span className="text-sm font-medium">{mixing ? tr("audiotools.text_b6914447e7") : tr("audiotools.text_d84378e7c2")}</span>{picker(0)}
+        {operation === 'normalize_audio' && <span data-testid="audio-normalization-target" className="rounded-full bg-[#E8F0FE] px-3 py-1.5 text-xs font-medium text-[#0B57D0]">{tr('audiotools.normalizationTarget')}</span>}
+      </div>
       <Waveform wave={first.wave} total={timeline} start={operation === 'trim_for_applio' ? start : 0} end={operation === 'trim_for_applio' ? end : timeline}
         current={current} selectable={operation === 'trim_for_applio'} loading={first.loading} error={apiMessage(first)} onRange={(a, b) => { setStart(Math.max(0, a)); setEnd(b); }} onSeek={seek} />
       {mixing && <div className="mt-6 border-t border-[#EDF0F4] pt-5">
@@ -272,20 +290,23 @@ export const AudioTools: React.FC<Props> = ({ notify, onUploadAudio, active = tr
         <input aria-label={tr('common.audioVolume', { name: label })} type="range" min="0" max="2.5" step="0.05" value={value as number} className="w-full accent-[#0B57D0]" onChange={(e) => (setter as (v: number) => void)(Number(e.target.value))} />
       </label>)}
     </section>}
-    <div className="flex flex-wrap items-center justify-between gap-4">
-      <p className="text-xs text-[#80868B]">{operation === 'trim_for_applio' ? tr("audiotools.text_baee83de92") : mixing ? tr("audiotools.text_9974344909") : operation === 'normalize_audio' ? tr("audiotools.text_79e880ee11") : tr("audiotools.text_453372ad49")}</p>
-      <div className="flex items-center gap-3">
+    <div className="flex flex-wrap items-end justify-between gap-4">
+      {suggestedName && <div className="min-w-0 flex-1 basis-48 space-y-1">
+        <p className="text-[11px] text-[#747775]">{tr('audiotools.suggestedName')}</p>
+        <p data-testid="audio-suggested-name" className="break-all font-mono-google text-xs text-[#444746]">{suggestedName}</p>
+      </div>}
+      <div className="flex flex-wrap items-center gap-3">
         {operation === 'convert' && <select aria-label={tr("audiotools.text_17eb875115")} className="rounded-full border border-[#DADCE0] px-4 py-2.5 text-sm" value={format} onChange={(e) => setFormat(e.target.value)}>
           {['mp3', 'wav', 'flac', 'aac', 'ogg'].map((value) => <option key={value} value={value}>{value.toUpperCase()}</option>)}</select>}
-        <button onClick={() => void exportAudio()} disabled={running || !primary || uploading !== null || (mixing && !secondary)}
+        <button type="button" data-testid="audio-save-file" onClick={() => void exportAudio()} disabled={running || !primary || uploading !== null || (mixing && !secondary)}
           className="inline-flex items-center gap-2 rounded-full bg-[#0B57D0] px-6 py-3 text-sm font-medium text-white hover:bg-[#0842A0] disabled:opacity-40">
           {running ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
-          {running ? tr("audiotools.text_9aaf679623") : operation === 'trim_for_applio' ? tr("audiotools.text_ee04a1b269") : mixing ? tr("audiotools.text_bb89a7c99c") : operation === 'convert' ? tr("audiotools.text_78eed450e6") : tr("audiotools.text_15e5fdae1a")}
+          {running ? tr("audiotools.text_9aaf679623") : tr('audiotools.saveNewFile')}
         </button>
       </div>
     </div>
     {output && <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-[#CEEAD6] bg-[#F0F9F2] p-4">
-      <Check className="h-5 w-5 text-[#188038]" /><div className="min-w-0 flex-1"><p className="truncate text-sm font-medium">{nameOf(output)}</p><p className="mt-1 text-xs text-[#5F6368]">{tr("audiotools.text_f27019bcc0")}</p></div>
+      <Check className="h-5 w-5 text-[#188038]" /><div className="min-w-0 flex-1"><p data-testid="audio-output-name" className="break-all text-sm font-medium">{nameOf(output)}</p><p className="mt-1 break-all font-mono-google text-[11px] text-[#5F6368]">{output}</p></div>
       <audio ref={outputAudio} controls src={sourceUrl(output)} className="h-9 max-w-full" onPlay={() => { audio.current?.pause(); backing.current?.pause(); setPlaying(false); }} />
       <a href={sourceUrl(output).replace('inline=1&', '')} download className="rounded-full bg-white px-4 py-2 text-sm text-[#188038]">{tr("audiotools.text_4673a23061")}</a>
     </div>}

@@ -71,7 +71,7 @@ test('drive preview, selection, move and delete work in the production interface
     assert.equal(await realpath(runtime), runtime);
   }
   const profile = await mkdtemp(path.join(runtime, 'drive-experience-'));
-  const state = { user: userA, loggedOut: false, items: initialItems(), writes: [], downloads: [], held: new Set(), slow: [], pdf: 'normal', pdfPending: [], moveFailure: '', deleteFailure: '' };
+  const state = { user: userA, loggedOut: false, items: initialItems(), publicItems: [], writes: [], downloads: [], held: new Set(), slow: [], pdf: 'normal', pdfPending: [], moveFailure: '', deleteFailure: '' };
   const wav = silentWav();
   const pdf = fixturePdf();
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aWQAAAABJRU5ErkJggg==', 'base64');
@@ -91,7 +91,7 @@ test('drive preview, selection, move and delete work in the production interface
       if (url.pathname === '/api/monitor/snapshot') return json({ timestamp: 0, services: [], active_tasks: [], system: { cpu_brand: 'Test', cpu_cores: 1, cpu_usage_pct: 0, mem_used_bytes: 1, mem_total_bytes: 2, disk_used_bytes: 1, disk_total_bytes: 2, gpu: { available: false } } });
       if (url.pathname === '/api/drive/files') {
         const current_path = url.searchParams.get('path') || '';
-        const items = current_path === 'Folder' ? [item('inside.txt', 10, false, 'Folder/inside.txt')]
+        const items = url.searchParams.get('scope') === 'public' ? state.publicItems : current_path === 'Folder' ? [item('inside.txt', 10, false, 'Folder/inside.txt')]
           : current_path === 'Destination' ? [item('Nested', 0, true, 'Destination/Nested')]
           : current_path ? [] : state.user.id === 1 ? state.items : [item('private-b.txt')];
         return json({ scope: url.searchParams.get('scope'), current_path, used_bytes: 1000, quota_bytes: 50 * 1024 ** 3, items });
@@ -161,16 +161,17 @@ test('drive preview, selection, move and delete work in the production interface
     const clickSelector = (selector) => evaluate(`(()=>{const element=document.querySelector(${JSON.stringify(selector)});if(!element)throw Error('Missing element: '+${JSON.stringify(selector)});element.focus();element.click()})()`);
     const setInput = (selector, value) => evaluate(`(()=>{const element=document.querySelector(${JSON.stringify(selector)});Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(element,${JSON.stringify(value)});element.dispatchEvent(new Event('input',{bubbles:true}))})()`);
     const key = async (value, modifiers = 0) => {
-      const params = { key: value, code: value, windowsVirtualKeyCode: { ArrowLeft: 37, ArrowRight: 39, Escape: 27, Tab: 9 }[value], modifiers };
-      await page.send('Input.dispatchKeyEvent', { type: 'keyDown', ...params });
+      const params = { key: value, code: value, windowsVirtualKeyCode: { ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Home: 36, End: 35, Enter: 13, Escape: 27, Tab: 9 }[value], modifiers };
+      await page.send('Input.dispatchKeyEvent', { type: 'keyDown', ...params, ...(value === 'Enter' ? { text: '\r', unmodifiedText: '\r' } : {}) });
       await page.send('Input.dispatchKeyEvent', { type: 'keyUp', ...params });
     };
     const dialog = '[data-testid="drive-preview"]';
     const fresh = async () => {
+      await page.send('Emulation.setDeviceMetricsOverride', { width: 1360, height: 900, deviceScaleFactor: 1, mobile: false });
       const previousDocument = await evaluate('performance.timeOrigin');
       for (const response of state.held) response.destroy();
       state.slow = []; state.pdfPending = []; state.pdf = 'normal'; state.user = userA; state.loggedOut = false;
-      state.items = initialItems(); state.writes = []; state.downloads = []; state.moveFailure = ''; state.deleteFailure = '';
+      state.items = initialItems(); state.publicItems = []; state.writes = []; state.downloads = []; state.moveFailure = ''; state.deleteFailure = '';
       await page.send('Page.navigate', { url: origin });
       await waitFor(`performance.timeOrigin!==${previousDocument} && document.querySelector('[data-drive-select="move-a.txt"]')!==null`);
     };
@@ -178,6 +179,75 @@ test('drive preview, selection, move and delete work in the production interface
     const selected = (name) => `[data-drive-select="${name}"]`;
     const selectPair = async () => { await clickSelector(selected('move-a.txt')); await clickSelector(selected('move-b.txt')); await waitFor(`document.querySelector('[data-testid="drive-selection-toolbar"]')!==null`); };
     const toolbarAction = (word) => clickSelector(`[data-testid="drive-selection-toolbar"] button[aria-label*="${word}"]`);
+    const capture = async (name) => {
+      await evaluate('document.fonts.ready.then(()=>undefined)');
+      const destination = path.join(runtime, name);
+      try { const metadata = await lstat(destination); assert.ok(metadata.isFile() && !metadata.isSymbolicLink()); }
+      catch (error) { if (error.code !== 'ENOENT') throw error; }
+      const screenshot = await page.send('Page.captureScreenshot', { format: 'png' });
+      await writeFile(destination, Buffer.from(screenshot.data, 'base64'));
+    };
+
+    await t.test('row actions keep one media action and accessible icons; the more menu supports keyboard and outside dismissal', async () => {
+      await fresh();
+      assert.equal(await evaluate(`(()=>{const row=document.querySelector('[data-drive-select="song.wav"]').closest('tr');const actions=row.lastElementChild;return actions.querySelectorAll('button').length===3&&!actions.innerText.includes('预览')&&actions.innerText.trim()==='送入 Applio'&&actions.querySelector('a[download]').getAttribute('aria-label')==='下载 song.wav'})()`), true);
+      await clickSelector('[data-drive-more="notes.txt"]');
+      await waitFor('document.querySelector("[data-drive-actions=\\"notes.txt\\"]")!==null');
+      assert.equal(await evaluate('document.activeElement.dataset.driveAction'), 'move');
+      await key('ArrowDown'); assert.equal(await evaluate('document.activeElement.dataset.driveAction'), 'rename');
+      await key('End'); assert.equal(await evaluate('document.activeElement.dataset.driveAction'), 'delete');
+      await key('Home'); assert.equal(await evaluate('document.activeElement.dataset.driveAction'), 'move');
+      await key('ArrowUp'); assert.equal(await evaluate('document.activeElement.dataset.driveAction'), 'delete');
+      await capture('drive-interface-desktop.png');
+      await key('Escape');
+      assert.equal(await evaluate(`document.querySelector('[role=menu]')===null&&document.activeElement.dataset.driveMore==='notes.txt'`), true);
+      await key('ArrowDown'); await waitFor('document.querySelector("[role=menu]")!==null');
+      const point = await evaluate(`(()=>{const rect=document.querySelector('input[placeholder="搜索当前目录..."]').getBoundingClientRect();return{x:rect.left+rect.width/2,y:rect.top+rect.height/2}})()`);
+      await page.send('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', clickCount: 1, ...point });
+      await page.send('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', clickCount: 1, ...point });
+      await waitFor('document.querySelector("[role=menu]")===null');
+      await page.send('Emulation.setDeviceMetricsOverride', { width: 314, height: 740, deviceScaleFactor: 1, mobile: true });
+      assert.equal(await evaluate(`(()=>{const table=document.querySelector('[data-testid="drive-files"]');const row=document.querySelector('[data-drive-select="song.wav"]').closest('tr');const name=row.querySelector('button[title="song.wav"]');const actions=row.lastElementChild;return table.scrollWidth<=table.clientWidth&&table.parentElement.scrollWidth<=table.parentElement.clientWidth&&name.getBoundingClientRect().width>30&&name.getBoundingClientRect().left>=0&&actions.getBoundingClientRect().right<=innerWidth&&row.querySelector('button[aria-label="送入 Applio · song.wav"]')!==null})()`), true, 'Mobile rows must show filenames and actions together without horizontal scrolling');
+      await evaluate(`document.querySelector('[data-drive-more="notes.txt"]').scrollIntoView({block:'center',inline:'nearest'})`);
+      await pause(100);
+      await clickSelector('[data-drive-more="notes.txt"]'); await waitFor('document.querySelector("[role=menu]")!==null');
+      assert.equal(await evaluate(`(()=>{const rect=document.querySelector('[role=menu]').getBoundingClientRect();return rect.left>=0&&rect.right<=innerWidth&&rect.top>=0&&rect.bottom<=innerHeight})()`), true);
+      await capture('drive-interface-314.png');
+      await key('End'); assert.equal(await evaluate('document.activeElement.dataset.driveAction'), 'delete');
+      await key('Enter');
+      await waitFor('document.querySelector("[data-testid=drive-delete-confirm]")!==null');
+      assert.equal(state.writes.length, 0);
+      await key('Escape');
+      assert.equal(await evaluate('document.activeElement.dataset.driveMore'), 'notes.txt');
+    });
+
+    await t.test('empty folders offer upload, searches show no matches, and friends cannot upload to the empty public area', async () => {
+      await fresh();
+      await setInput('input[placeholder="搜索当前目录..."]', 'no-such-file');
+      await waitFor('document.querySelector("[data-testid=drive-empty-search]")!==null');
+      assert.equal(await evaluate('document.querySelector("[data-testid=drive-empty-upload]")===null'), true);
+      await clickText('清除搜索', '[data-testid="drive-empty-search"]');
+      state.items = [];
+      const previous = await evaluate('performance.timeOrigin');
+      await page.send('Page.reload', { ignoreCache: true });
+      await waitFor(`performance.timeOrigin!==${previous}&&document.querySelector('[data-testid="drive-empty-upload"]')!==null`);
+      assert.equal(await evaluate(`document.querySelector('[data-testid="drive-empty-upload"]').innerText.includes('把文件拖到这里')&&!document.body.innerText.includes('支持直接拖拽')`), true);
+      await capture('drive-empty-desktop.png');
+      await evaluate(`window.__uploadChooserClicks=0;document.querySelector('input[type=file]').addEventListener('click',event=>{event.preventDefault();window.__uploadChooserClicks++})`);
+      await clickText('选择文件', '[data-testid="drive-empty-upload"]');
+      assert.equal(await evaluate('window.__uploadChooserClicks'), 1);
+      assert.equal(state.writes.length, 0);
+      await page.send('Emulation.setDeviceMetricsOverride', { width: 314, height: 740, deviceScaleFactor: 1, mobile: true });
+      assert.equal(await evaluate(`(()=>{const panel=document.querySelector('[data-testid="drive-empty-upload"]');const rect=panel.getBoundingClientRect();return rect.left>=0&&rect.right<=innerWidth&&panel.scrollWidth<=panel.clientWidth})()`), true);
+      await capture('drive-empty-314.png');
+      await fresh();
+      await clickSelector('button[title="退出登录"]'); await waitFor('document.querySelector("input[type=email]")!==null');
+      await setInput('input[type=email]', userB.email); await setInput('input[type=password]', '123456');
+      await evaluate('document.querySelector("input[type=password]").form.requestSubmit()');
+      await waitFor(`document.body.innerText.includes('private-b.txt')`);
+      await clickText('公共目录'); await waitFor('document.querySelector("[data-testid=drive-empty-public]")!==null');
+      assert.equal(await evaluate(`document.querySelector('[data-testid="drive-empty-upload"]')===null&&document.querySelector('input[type=file]')===null&&document.querySelector('[data-drive-more]')===null`), true);
+    });
 
     await t.test('preview navigation uses the full directory and skips folders and unsupported files', async () => {
       await fresh();
@@ -270,7 +340,8 @@ test('drive preview, selection, move and delete work in the production interface
 
     await t.test('deleting another row preserves the files already selected for a later operation', async () => {
       await fresh(); await selectPair();
-      await evaluate(`(()=>{const row=document.querySelector('[data-drive-select="notes.txt"]').closest('tr');const button=[...row.querySelectorAll('button')].find(node=>node.textContent.trim()==='删除');button.focus();button.click()})()`);
+      await clickSelector('[data-drive-more="notes.txt"]'); await waitFor('document.querySelector("[role=menu]")!==null');
+      await clickSelector('[data-drive-actions="notes.txt"] [data-drive-action=delete]');
       await waitFor('document.querySelector("[data-testid=drive-delete-confirm]")!==null');
       await clickText('删除', '[data-testid="drive-delete-confirm"]');
       await waitFor(`document.querySelector('[data-testid="drive-delete-confirm"]')===null&&document.querySelector('[data-drive-select="notes.txt"]')===null`);
