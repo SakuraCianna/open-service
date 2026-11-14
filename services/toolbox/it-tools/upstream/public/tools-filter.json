@@ -1,0 +1,4 @@
+{
+  "excludeToolsFilterRegex": ".*",
+  "includeToolsFilterRegex": "^/(json-prettify|json-editor|json-minify|json-diff|json-to-yaml-converter|yaml-to-json-converter|json-to-toml|toml-to-json|json-to-csv|csv-to-json|jwt-generator|jwt-parser|base64-string-converter|base64-hex-converter|url-encoder|date-converter|hash-text|uuid-generator|token-generator)$"
+}

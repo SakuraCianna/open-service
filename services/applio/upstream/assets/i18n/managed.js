@@ -1,0 +1,69 @@
+async () => {
+    if (window.__openServiceLocaleBridge) return;
+    const module = await import(new URL("./assets/__CANONICAL_I18N_ASSET__", document.baseURI).href);
+    const valid = value => value === "en" || value === "zh-CN";
+    const cookie = () => document.cookie.split(";").map(value => value.trim()).find(value => value.startsWith("os_locale="))?.slice(10);
+    const browserLocale = () => {
+        for (const language of navigator.languages?.length ? navigator.languages : [navigator.language]) {
+            if (/^en(?:-|$)/i.test(language || "")) return "en";
+            if (/^zh(?:-|$)/i.test(language || "")) return "zh-CN";
+        }
+        return "zh-CN";
+    };
+    const stored = () => { try { return localStorage.getItem("open-service:locale"); } catch { return null; } };
+    let locale = [stored(), cookie()].find(valid) || browserLocale();
+    let applying = true;
+    let pending = false;
+    let revision = 0;
+    const requestLabels = () => {
+        if (pending) return;
+        const input = document.querySelector("#open-service-locale-input textarea, #open-service-locale-input input");
+        const button = document.querySelector("button#open-service-locale-refresh, #open-service-locale-refresh button");
+        if (!input || !button) { setTimeout(requestLabels, 50); return; }
+        pending = true;
+        requestAnimationFrame(() => {
+            pending = false;
+            const selected = locale;
+            const currentRevision = revision;
+            const setter = Object.getOwnPropertyDescriptor(input instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype, "value").set;
+            setter.call(input, JSON.stringify({ locale: selected, revision: currentRevision }));
+            input.dispatchEvent(new Event("input", { bubbles: true }));
+            requestAnimationFrame(() => {
+                if (selected !== locale || currentRevision !== revision) { requestLabels(); return; }
+                button.click();
+            });
+        });
+    };
+    const apply = (selected, persist = false) => {
+        if (!valid(selected)) return;
+        locale = selected;
+        revision += 1;
+        document.documentElement.lang = locale;
+        document.cookie = `os_locale=${locale}; Path=/; SameSite=Lax; Max-Age=31536000${location.protocol === "https:" ? "; Secure" : ""}`;
+        if (persist) {
+            try { localStorage.setItem("open-service:locale", locale); } catch { /* Browser storage may be unavailable. */ }
+        }
+        applying = true;
+        module.Q(locale);
+        applying = false;
+        requestAnimationFrame(() => document.querySelectorAll("[data-open-service-language]").forEach(button => button.setAttribute("aria-pressed", String(button.dataset.openServiceLanguage === locale))));
+        requestLabels();
+    };
+    module.O.subscribe(selected => {
+        if (!applying && valid(selected) && selected !== locale) {
+            apply(selected, true);
+            window.dispatchEvent(new CustomEvent("open-service:locale", { detail: { locale: selected } }));
+        }
+    });
+    window.addEventListener("open-service:locale", event => apply(event.detail?.locale));
+    window.addEventListener("storage", event => { if (event.key === "open-service:locale") apply(event.newValue); });
+    document.addEventListener("click", event => {
+        const target = event.target.closest?.("[data-open-service-language]");
+        if (target && valid(target.dataset.openServiceLanguage)) {
+            apply(target.dataset.openServiceLanguage, true);
+            window.dispatchEvent(new CustomEvent("open-service:locale", { detail: { locale } }));
+        }
+    });
+    window.__openServiceLocaleBridge = { get locale() { return locale; } };
+    apply(locale);
+}

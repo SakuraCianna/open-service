@@ -1,0 +1,72 @@
+/* Keep Applio's native page layout and apply the site's local light palette. */
+body, .gradio-container, .dark .gradio-container {
+  --app-bg: #f4f8ff;
+  --app-surface: #ffffff;
+  --app-panel: #ffffff;
+  --app-border: #dbe5f3;
+  --app-text: #243247;
+  --app-muted: #62748c;
+  --app-heading: #132844;
+  --border-color-accent: #93b7ef;
+  --input-background-fill: #ffffff;
+  --input-background-fill-focus: #ffffff;
+  --input-border-color: #dbe5f3;
+  --input-border-color-focus: #2563eb;
+  --input-placeholder-color: #71829a;
+  --button-primary-background-fill: #2563eb;
+  --button-primary-background-fill-hover: #1d4ed8;
+  --button-primary-text-color: #ffffff;
+  --button-secondary-background-fill: #eff5ff;
+  --button-secondary-background-fill-hover: #dbeafe;
+  --button-secondary-text-color: #244e85;
+  --button-secondary-border-color: #dbe5f3;
+  --checkbox-background-color: #ffffff;
+  --checkbox-background-color-selected: #2563eb;
+  --checkbox-border-color: #c3d4ea;
+  --checkbox-border-color-selected: #2563eb;
+  --checkbox-label-background-fill: #ffffff;
+  --checkbox-label-background-fill-selected: #eff5ff;
+  --checkbox-label-text-color-selected: #1d4ed8;
+  --slider-color: #2563eb;
+  --color-accent: #2563eb;
+  --link-text-color: #2563eb;
+  --link-text-color-hover: #1d4ed8;
+  --font: "Google Sans", "Noto Sans SC", sans-serif;
+  --font-mono: "Google Sans Code", "Noto Sans SC", monospace;
+  color-scheme: light;
+}
+.gradio-container code, .gradio-container pre, .gradio-container textarea.code {
+  font-family: var(--font-mono);
+}
+#applio-terminal textarea {
+  font-family: "Google Sans Code", "Noto Sans SC", monospace !important;
+  background: #f8fbff !important; color: #243247 !important;
+}
+.applio-brand small, #applio-sidebar button.applio-nav-item.primary, .applio-step {
+  background: #e8f1ff; color: #1d4ed8;
+}
+#applio-sidebar button.applio-nav-item.primary::after { background: #2563eb; }
+#applio-sidebar button.applio-nav-item:disabled { opacity: .55; cursor: default; }
+.applio-sidebar-footer a:hover { color: #1d4ed8; }
+.applio-page .tab-nav button.selected, .applio-page .tab-container[role="tablist"] button.selected {
+  color: #1d4ed8; border-bottom-color: #2563eb; background: #eff5ff;
+}
+.applio-card .tab-nav, .applio-card .tab-container[role="tablist"] { background: #f0f5fc; }
+.applio-card .tab-nav button.selected, .applio-card .tab-container[role="tablist"] button.selected {
+  background: #2563eb; color: #ffffff;
+}
+.applio-page input[type="checkbox"] { background-color: #ffffff !important; border-color: #a8bdd9 !important; }
+.applio-page input[type="checkbox"]:checked { background-color: #2563eb !important; border-color: #2563eb !important; }
+.applio-page input[type="radio"] { background: #ffffff !important; border-color: #a8bdd9 !important; }
+.applio-page input[type="radio"]:checked { border-color: #2563eb !important; background: radial-gradient(circle, #ffffff 0 3px, #2563eb 3.5px) !important; }
+.applio-page .wrap:has(.progress-bar), .applio-page .wrap:has(.progress-bar).generating,
+.applio-page .loading-overlay { background: rgba(244,248,255,.88) !important; }
+.applio-page .progress-bar { background: #2563eb !important; }
+.applio-page .progress-bar-wrap { background: #dbeafe !important; }
+.applio-language-picker { display: inline-flex; gap: 4px; padding: 4px; background: #edf2fa; border-radius: 24px; }
+.applio-language-picker button { border: 0; padding: 10px 20px; border-radius: 20px; background: transparent; color: #425a78; cursor: pointer; }
+.applio-language-picker button[aria-pressed="true"] { background: #d3e3fd; color: #0b57d0; }
+.applio-page .loading-spinner, .applio-page span.spinner, .applio-page .loader,
+.applio-page .progress-level::before, [data-testid="status-tracker"] div:has(> svg[viewBox="-1200 -1200 3000 3000"])::before {
+  border-color: #dbeafe !important; border-top-color: #2563eb !important;
+}

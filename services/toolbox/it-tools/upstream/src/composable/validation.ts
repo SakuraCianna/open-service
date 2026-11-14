@@ -1,0 +1,97 @@
+import { type MaybeRef, get } from '@vueuse/core';
+import * as _ from 'es-toolkit/compat';
+import { type Ref, reactive, watch } from 'vue';
+import { useI18n } from 'vue-i18n';
+
+type ValidatorReturnType = unknown;
+type GetErrorMessageReturnType = string;
+
+export interface UseValidationRule<T> {
+  validator: (value: T) => ValidatorReturnType;
+  getErrorMessage?: (value: T) => GetErrorMessageReturnType;
+  message: string | (() => string);
+}
+
+export function isFalsyOrHasThrown(cb: () => ValidatorReturnType): boolean {
+  try {
+    const returnValue = cb();
+
+    if (_.isNil(returnValue)) {
+      return true;
+    }
+
+    return returnValue === false;
+  } catch (_) {
+    return true;
+  }
+}
+
+export function getErrorMessageOrThrown(cb: () => GetErrorMessageReturnType): string {
+  try {
+    return cb() || '';
+  } catch (e: any) {
+    return e.toString();
+  }
+}
+
+export interface ValidationAttrs {
+  feedback: string;
+  validationStatus: string | undefined;
+}
+
+export function useValidation<T>({
+  source,
+  rules,
+  watch: watchRefs = [],
+}: {
+  source: Ref<T>;
+  rules: MaybeRef<UseValidationRule<T>[]>;
+  watch?: Ref<unknown>[];
+}) {
+  const { locale } = useI18n();
+  const state = reactive<{
+    message: string;
+    status: undefined | 'error';
+    isValid: boolean;
+    attrs: ValidationAttrs;
+  }>({
+    message: '',
+    status: undefined,
+    isValid: false,
+    attrs: {
+      validationStatus: undefined,
+      feedback: '',
+    },
+  });
+
+  watch(
+    [source, locale, ...watchRefs],
+    () => {
+      state.message = '';
+      state.status = undefined;
+
+      for (const rule of get(rules)) {
+        const message = typeof rule.message === 'function' ? rule.message() : rule.message;
+        if (isFalsyOrHasThrown(() => rule.validator(source.value))) {
+          if (rule.getErrorMessage) {
+            const getErrorMessage = rule.getErrorMessage;
+            state.message = message.replace(
+              '{0}',
+              getErrorMessageOrThrown(() => getErrorMessage(source.value)),
+            );
+          } else {
+            state.message = message;
+          }
+          state.status = 'error';
+        }
+      }
+
+      state.isValid = state.status !== 'error';
+      state.attrs.feedback = state.message;
+      state.attrs.validationStatus = state.status;
+    },
+    { immediate: true },
+  );
+
+  return state;
+}
