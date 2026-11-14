@@ -11,7 +11,7 @@ edition = "2021"
 rust-version = "1.99.1"
 
 [workspace.dependencies]
-axum = { version = "0.7", features = ["ws", "macros", "multipart"] }
+axum = { version = "0.7", features = ["ws", "macros"] }
 tokio = { version = "1.40", features = ["full"] }
 tower = "0.5"
 tower-http = { version = "0.6", features = ["fs", "cors", "trace"] }

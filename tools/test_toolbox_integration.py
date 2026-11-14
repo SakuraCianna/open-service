@@ -1,4 +1,8 @@
-"""Exercise real Core sessions, toolbox workers and Drive in isolated Docker."""
+"""Exercise real Core sessions, toolbox workers and Drive from the Docker test SDK.
+
+Launch with tools/.venv-fixtures/bin/python, mount the isolated stack root at /app,
+and set TOOLBOX_TEST_BASE_URL to that stack's Core address.
+"""
 
 from concurrent.futures import ThreadPoolExecutor
 import gzip
@@ -14,6 +18,7 @@ import re
 import sqlite3
 import struct
 import subprocess
+import sys
 import time
 import traceback
 from urllib.parse import quote, urlencode, urljoin, urlsplit
@@ -23,8 +28,9 @@ import zipfile
 import zlib
 
 
-assert Path("/.dockerenv").exists(), "Run this test only inside its isolated Core container"
+assert Path("/.dockerenv").exists(), "Run this test only inside its isolated Docker test environment"
 assert os.environ.get("TOOLBOX_TEST_ISOLATED") == "1"
+FIXTURE_PYTHON = os.environ.get("TOOLBOX_FIXTURE_PYTHON", sys.executable)
 BASE = os.environ.get("TOOLBOX_TEST_BASE_URL", "http://127.0.0.1:3000").rstrip("/")
 RUN_ID = os.environ["TOOLBOX_TEST_RUN_ID"]
 assert re.fullmatch(r"[a-z0-9-]+", RUN_ID)
@@ -125,7 +131,7 @@ def fixtures():
     markdown = "# 中文联合验收\n\n正文：本地文档、图片和音视频转换。\n\n| 项目 | 数量 |\n| --- | --- |\n| 文档 | 2 |\n"
     (FIXTURES / "中文文档.md").write_text(markdown, encoding="utf-8")
     code = "from docx import Document; from docx.oxml.ns import qn; import sys; d=Document(); r=d.add_paragraph().add_run('中文联合验收'); r.font.name='Noto Sans CJK SC'; r._element.rPr.rFonts.set(qn('w:eastAsia'),'Noto Sans CJK SC'); d.add_paragraph('本地文档转换，包含中文正文与表格。'); t=d.add_table(rows=2,cols=2); t.cell(0,0).text='项目'; t.cell(0,1).text='数量'; t.cell(1,0).text='文档'; t.cell(1,1).text='2'; d.save(sys.argv[1])"
-    command(["/app/tools/.venv-docs/bin/python", "-c", code, str(FIXTURES / "中文文档.docx")])
+    command([FIXTURE_PYTHON, "-c", code, str(FIXTURES / "中文文档.docx")])
     width, height = 320, 180
     pixels = b"".join(b"\0" + bytes(channel for column in range(width) for channel in (25 + column * 100 // width, 103, 210)) for _ in range(height))
     def chunk(kind, value):
@@ -215,7 +221,7 @@ def conversion(client, filename, target, engine):
         stream.write(data)
     if target == "pdf":
         assert data.startswith(b"%PDF-")
-        extracted = command(["/app/tools/.venv-docs/bin/python", "-c", "import pymupdf,sys; d=pymupdf.open(sys.argv[1]); print(''.join(p.get_text() for p in d))", str(destination)]).decode()
+        extracted = command([FIXTURE_PYTHON, "-c", "import pymupdf,sys; d=pymupdf.open(sys.argv[1]); print(''.join(p.get_text() for p in d))", str(destination)]).decode()
         assert "中文" in extracted and "文档" in extracted
     elif target == "webp":
         assert data[:4] == b"RIFF" and data[8:12] == b"WEBP"

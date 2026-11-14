@@ -109,12 +109,30 @@ def main():
                 time.sleep(0.1)
         else:
             raise AssertionError('Core did not become ready')
-        admin, _ = login(environment['ADMIN_EMAIL'], environment['ADMIN_INITIAL_PASSWORD'])
+        admin, admin_user = login(environment['ADMIN_EMAIL'], environment['ADMIN_INITIAL_PASSWORD'])
+        assert not admin_user['must_change_password']
         for email in ['drive-a@example.test', 'drive-b@example.test']:
             invitation = api('POST', '/api/admin/users/invite', {'email': email, 'quota_gb': 1}, admin)
             assert not invitation['email_sent'], 'SMTP must remain unconfigured'
         first, first_user = login('drive-a@example.test', '123456')
         second, second_user = login('drive-b@example.test', '123456')
+        assert first_user['must_change_password'] and second_user['must_change_password']
+        other_first, _ = login('drive-a@example.test', '123456')
+        assert api('GET', '/api/auth/me', cookie=first)['must_change_password']
+        for password in ['short', '123456']:
+            api('POST', '/api/auth/initial-password', {'new_password': password}, first, expected=(400,))
+        changed = api('POST', '/api/auth/initial-password', {'new_password': 'fixture-updated-password'}, first)['user']
+        assert changed['id'] == first_user['id'] and not changed['must_change_password']
+        assert not api('GET', '/api/auth/me', cookie=first)['must_change_password']
+        api('GET', '/api/auth/me', cookie=other_first, expected=(401,))
+        api('POST', '/api/auth/login', {'email': 'drive-a@example.test', 'password': '123456'}, expected=(401,))
+        _, relogin = login('drive-a@example.test', 'fixture-updated-password')
+        assert not relogin['must_change_password']
+        api('POST', '/api/auth/initial-password', {'new_password': 'another-fixture-password'}, first, expected=(409,))
+        api('POST', '/api/auth/initial-password', {'new_password': 'another-fixture-password'}, admin, expected=(409,))
+        api('POST', '/api/auth/initial-password', {'new_password': 'another-fixture-password'}, expected=(401,))
+        request('GET', '/api/toolbox/documents/capabilities', cookie=admin, expected=(404,))
+        request('POST', '/api/toolbox/documents', cookie=admin, expected=(404, 405))
         api('POST', '/api/drive/move', {'scope': 'personal', 'paths': ['private.txt'], 'target_dir': ''}, expected=(401,))
         mkdir(first, 'target')
         upload(first, 'song.txt', b'original audio fixture')

@@ -135,6 +135,18 @@
     "zh-CN": "新密码长度不能少于 6 个字符",
     "en": "The new password must contain at least 6 characters"
   },
+  "auth.initial_password_changed": {
+    "zh-CN": "初始密码已经修改，请刷新页面",
+    "en": "The initial password has already been changed. Refresh the page"
+  },
+  "auth.initial_password_friend_only": {
+    "zh-CN": "此操作仅适用于仍使用初始密码的好友账号",
+    "en": "This action is only available to friend accounts that still use the initial password"
+  },
+  "auth.initial_password_reused": {
+    "zh-CN": "请设置一个与初始密码不同的新密码",
+    "en": "Choose a new password that is different from the initial password"
+  },
   "auth.code_invalid": {
     "zh-CN": "6 位验证码无效或已过期",
     "en": "The 6-character verification code is invalid or has expired"

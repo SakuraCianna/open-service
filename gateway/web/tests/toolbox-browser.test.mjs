@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
 import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
@@ -75,20 +74,6 @@ function waveFile(duration) {
   return buffer;
 }
 
-function pdfFile() {
-  const stream = 'BT /F1 24 Tf 48 330 Td (Toolbox PDF preview) Tj /F1 12 Tf 0 -40 Td (Generated local fixture - no personal data.) Tj ET';
-  const objects = [
-    '<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
-    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 400] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>',
-    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>', `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`,
-  ];
-  let content = '%PDF-1.4\n'; const offsets = [0];
-  objects.forEach((object, index) => { offsets.push(Buffer.byteLength(content)); content += `${index + 1} 0 obj\n${object}\nendobj\n`; });
-  const xref = Buffer.byteLength(content);
-  content += `xref\n0 6\n0000000000 65535 f \n${offsets.slice(1).map((offset) => String(offset).padStart(10, '0') + ' 00000 n \n').join('')}trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
-  return Buffer.from(content);
-}
-
 export async function runToolboxBrowser({ onProgress } = {}) {
   assert.ok(browserPath, 'Chrome or Edge is required for real browser regression');
   assert.equal(path.relative(projectRoot, await realpath(projectRoot)), '', 'Project cannot redirect');
@@ -99,41 +84,17 @@ export async function runToolboxBrowser({ onProgress } = {}) {
   const previousEnvironment = Object.fromEntries(['TEMP', 'TMP', 'TMPDIR'].map((name) => [name, process.env[name]]));
   for (const name of ['TEMP', 'TMP', 'TMPDIR']) process.env[name] = profile;
   // No repository proxy is loaded: even a missed interception cannot reach the live API.
-  // Keep the retired components covered while their replacement is verified separately.
-  const legacyFixture = {
-    name: 'legacy-toolbox-test-fixture',
-    resolveId(id) { if (id === '/__legacy-tools.jsx') return '\0legacy-toolbox-fixture.jsx'; },
-    load(id) {
-      if (id !== '\0legacy-toolbox-fixture.jsx') return;
-      return `import React,{useState} from 'react';import{createRoot}from'react-dom/client';
-        import{DocumentTools}from'/src/components/toolbox/DocumentTools';import{DataTools}from'/src/components/toolbox/DataTools';import{LocaleProvider}from'/src/i18n/LocaleProvider';import{LanguageSwitch}from'/src/components/LanguageSwitch';import{displayMessage}from'/src/i18n';import'/src/index.css';
-        const h=React.createElement;
-        function Fixture(){const[active,setActive]=useState('documents');const[notice,setNotice]=useState('');const notify=(_,text)=>setNotice(text);
-        return h('main',{className:'mx-auto max-w-6xl p-4'},h('div',{role:'tablist'},h('button',{onClick:()=>setActive('documents')},'文档'),h('button',{onClick:()=>setActive('data')},'数据工具')),
-        h('section',{id:'tool-documents',hidden:active!=='documents'},h(DocumentTools,{notify})),h('section',{id:'tool-data',hidden:active!=='data'},h(DataTools,{notify})),h('p',{role:'status'},displayMessage(notice)))}
-        createRoot(document.getElementById('root')).render(h(LocaleProvider,null,h(LanguageSwitch),h(Fixture)));`;
-    },
-    configureServer(vite) {
-      vite.middlewares.use(async (request, response, next) => {
-        if (request.url !== '/__legacy-tools.html') return next();
-        response.setHeader('Content-Type', 'text/html');
-        response.end(await vite.transformIndexHtml(request.url, '<!doctype html><html lang="zh-CN"><meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div><script type="module" src="/__legacy-tools.jsx"></script></html>'));
-      });
-    },
-  };
   const server = await createServer({ configFile: false, root: path.join(projectRoot, 'gateway/web'),
-    plugins: [legacyFixture, react(), tailwindcss()], cacheDir: path.join(profile, 'vite-cache'),
+    plugins: [react(), tailwindcss()], cacheDir: path.join(profile, 'vite-cache'),
     server: { host: '127.0.0.1', port: 0, open: false, hmr: false, watch: null },
   });
   let browser; let browserCdp; let page;
   const screenshots = []; const findings = []; const apiErrors = []; const externalErrors = []; const scriptErrors = [];
   const apiCalls = []; const mediaExports = []; const downloads = []; const downloadStates = new Map();
-  const pdfRequests = [];
-  let documentFails = false; let uploadSequence = 0;
+  let uploadSequence = 0;
   const uploads = new Map();
   const waves = new Map([['applio/audios/主唱片段.wav', 12], ['applio/audios/轻柔伴奏.wav', 16]]);
   const audioBuffers = new Map();
-  const pdf = pdfFile();
   const fixtureAudio = waveFile(12);
   const notify = (message) => onProgress?.(message);
   try {
@@ -168,8 +129,6 @@ export async function runToolboxBrowser({ onProgress } = {}) {
         constructor(url,protocols){if(!String(url).includes('/api/'))return new NativeWebSocket(url,protocols);setTimeout(()=>this.onopen?.({}),0)}
         send(){}close(){this.readyState=3}addEventListener(){}removeEventListener(){}
       };
-      window.__documentForms=[];const nativeSend=XMLHttpRequest.prototype.send;
-      XMLHttpRequest.prototype.send=function(body){if(body instanceof FormData)window.__documentForms.push([...body.entries()].map(([name,value])=>[name,value instanceof File?{name:value.name,size:value.size,type:value.type}:value]));return nativeSend.call(this,body)};
       window.__gainNodes=[];const nativeGain=AudioContext.prototype.createGain;
       AudioContext.prototype.createGain=function(...args){const gain=nativeGain.apply(this,args);window.__gainNodes.push(gain);return gain};
     })();` });
@@ -191,7 +150,6 @@ export async function runToolboxBrowser({ onProgress } = {}) {
         return;
       }
       apiCalls.push([request.method, url.pathname]);
-      if (url.pathname === '/api/drive/download' && url.searchParams.get('path')?.endsWith('.pdf')) pdfRequests.push({ method: request.method, url: request.url });
       let value = {}; let status = 200; let contentType = 'application/json'; let body;
       const responseHeaders = [];
       try {
@@ -220,26 +178,18 @@ export async function runToolboxBrowser({ onProgress } = {}) {
           const duration = payload.operation === 'trim_for_applio' ? Number(payload.end_time)-Number(payload.start_time) : 16;
           const rel = `applio/outputs/${payload.operation === 'mix_vocal_inst' ? '混音试听' : '裁剪片段'}.wav`;
           waves.set(rel, duration); value = { ok: true, output_rel_path: rel, message: '已保存到网盘' };
-        } else if (url.pathname === '/api/toolbox/documents/capabilities') value = { ok: true, available: true, input_formats: ['docx','pdf','md'], output_formats: ['docx','pdf','md'], max_input_bytes: 32*1024**2, notice: '文字与基本结构，扫描 PDF 不提供 OCR。' };
-        else if (url.pathname === '/api/toolbox/documents') {
-          assert.equal(request.method, 'POST');
-          if (documentFails) { documentFails = false; status = 400; value = { error: 'PDF 没有可提取文字，扫描件暂不支持 OCR（隔离测试）' }; }
-          else value = { ok: true, filename: '交接说明_converted(1).pdf', output_rel_path: 'downloads/交接说明_converted(1).pdf', size: pdf.length, notice: '基本结构转换完成' };
         } else if (url.pathname === '/api/drive/download') {
           const rel = url.searchParams.get('path') || '';
-          if (rel.endsWith('.pdf')) { body = pdf; contentType = url.searchParams.get('inline') === '1' ? 'application/pdf' : 'application/octet-stream'; }
-          else {
-            assert.ok(waves.has(rel), 'Unknown media request: '+rel);
-            if (!audioBuffers.has(rel)) audioBuffers.set(rel, waveFile(waves.get(rel)));
-            body = audioBuffers.get(rel); contentType = 'audio/wav';
-          }
+          assert.ok(waves.has(rel), 'Unknown media request: '+rel);
+          if (!audioBuffers.has(rel)) audioBuffers.set(rel, waveFile(waves.get(rel)));
+          body = audioBuffers.get(rel); contentType = 'audio/wav';
           const range = Object.entries(request.headers).find(([name]) => name.toLowerCase() === 'range')?.[1];
           if (range) {
             const match = /^bytes=(\d+)-(\d*)$/.exec(range);
             if (match) { const start=Number(match[1]); const end=match[2]?Math.min(Number(match[2]),body.length-1):body.length-1; responseHeaders.push({ name:'Content-Range',value:`bytes ${start}-${end}/${body.length}` }); body=body.subarray(start,end+1); status=206; }
           }
           responseHeaders.push({ name: 'Accept-Ranges', value: 'bytes' }, { name: 'Content-Length', value: String(body.length) });
-          responseHeaders.push({ name: 'Content-Disposition', value: `${url.searchParams.get('inline') === '1' ? 'inline' : 'attachment'}; filename="fixture.${rel.endsWith('.pdf')?'pdf':'wav'}"; filename*=UTF-8''${encodeURIComponent(path.posix.basename(rel))}` });
+          responseHeaders.push({ name: 'Content-Disposition', value: `${url.searchParams.get('inline') === '1' ? 'inline' : 'attachment'}; filename="fixture.wav"; filename*=UTF-8''${encodeURIComponent(path.posix.basename(rel))}` });
         } else { status = 599; value = { error: `Unmocked API: ${request.method} ${url.pathname}` }; apiErrors.push(value.error); }
         await page.send('Fetch.fulfillRequest', { requestId, responseCode: status,
           responseHeaders: [{ name: 'Content-Type', value: contentType }, ...responseHeaders],
@@ -267,7 +217,7 @@ export async function runToolboxBrowser({ onProgress } = {}) {
     const tab = async (name) => {
       await waitFor(`[...document.querySelectorAll('[role="tablist"] button')].some(node=>node.textContent.trim()===${JSON.stringify(name)})`);
       await click(name, '[role="tablist"]');
-      const selector = { '音频编辑': '#tool-audio [aria-label="选择音频"]', '图片处理': '#tool-image input[type=file]', '文档': '#tool-documents input[type=file]', '数据工具': '#tool-data [aria-label="数据工具输入"]' }[name];
+      const selector = { '音频编辑': '#tool-audio [aria-label="选择音频"]', '图片处理': '#tool-image input[type=file]' }[name];
       await waitFor(`document.querySelector(${JSON.stringify(selector)}) !== null`);
     };
     const screenshotsFor = async (kind) => {
@@ -282,10 +232,6 @@ export async function runToolboxBrowser({ onProgress } = {}) {
         await evaluate(`Promise.race([document.fonts.ready,new Promise(resolve=>setTimeout(resolve,4000))])`);
         const metrics=await evaluate(`({width:document.documentElement.scrollWidth,height:Math.max(document.documentElement.scrollHeight,document.body.scrollHeight)})`);
         if(metrics.width>width+1)findings.push({id:'overflow-'+kind+'-'+label,message:`${kind}/${label} horizontal overflow: ${metrics.width}>${width}`});
-        if(kind==='documents'&&label==='mobile'){
-          const title=await evaluate(`(() => {const heading=[...document.querySelectorAll('#tool-documents h3')].find(node=>node.textContent.includes('_converted'));const bounds=heading.getBoundingClientRect();return {width:bounds.width,height:bounds.height}})()`);
-          if(title.width<180||title.height>64)findings.push({id:'document-result-mobile-width',message:'Mobile result title is squeezed into vertical text: '+JSON.stringify(title)});
-        }
         if (capture) {
           const screenshot=await page.send('Page.captureScreenshot',{format:'png',captureBeyondViewport:true,clip:{x:0,y:0,width,height:Math.min(metrics.height,2400),scale:1}});
           const filename=path.join(previews,`toolbox-${kind}-${label}.png`);
@@ -301,7 +247,7 @@ export async function runToolboxBrowser({ onProgress } = {}) {
       while(Date.now()<deadline){const download=downloads.slice(before).find(item=>item.suggestedFilename.endsWith(extension));if(download&&downloadStates.get(download.guid)==='completed'){const filename=path.join(downloadsDir,download.suggestedFilename);assert.equal(path.dirname(filename),downloadsDir);return {download,bytes:await readFile(filename)}}await pause(70)}
       throw new Error('Browser download did not complete: '+extension+' '+JSON.stringify({
         downloads:downloads.slice(before).map(item=>({filename:item.suggestedFilename,state:downloadStates.get(item.guid),url:item.url})),
-        files:await readdir(downloadsDir),pdfRequests,apiErrors,
+        files:await readdir(downloadsDir),apiErrors,
       }));
     };
 
@@ -415,81 +361,6 @@ export async function runToolboxBrowser({ onProgress } = {}) {
     assert.equal(zoom.width,1600);assert.equal(zoom.height,1000);assert.ok(zoom.scroll>0);assert.equal(zoom.sliderInside,false);
     await click('适应窗口','#tool-image');
     await screenshotsFor('image');notify('Image local PNG, comparison, no PNG quality, resize and actual Blob download passed');
-
-    await page.send('Page.navigate', { url: origin + '/__legacy-tools.html' });
-    await waitFor(`document.querySelector('#tool-documents input[type=file]') !== null`);
-    await tab('文档'); await waitFor(`document.querySelector('#tool-documents').innerText.includes('选择要转换的文档')`);
-    await evaluate(`(() => {const transfer=new DataTransfer();transfer.items.add(new File(['# 项目交接\\n\\n生成的文档测试内容。'],'交接说明.md',{type:'text/markdown'}));const input=document.querySelector('#tool-documents input[type=file]');input.files=transfer.files;input.dispatchEvent(new Event('change',{bubbles:true}))})()`);
-    await waitFor(`!([...document.querySelectorAll('#tool-documents button')].find(button=>button.textContent.trim()==='转换文档')?.disabled)`);
-    await click('转换文档','#tool-documents');await waitFor(`document.querySelector('#tool-documents').innerText.includes('交接说明_converted(1).pdf')`);
-    const submitted=await evaluate(`window.__documentForms.at(-1)`);
-    assert.equal(submitted.find(([name])=>name==='file')[1].name,'交接说明.md');assert.equal(submitted.find(([name])=>name==='target_format')[1],'pdf');
-    await click('预览','#tool-documents');await waitFor(`document.querySelector('#tool-documents iframe[title="转换后的 PDF"]')!==null`);
-    assert.ok(await evaluate(`document.querySelector('#tool-documents iframe').src.includes('inline=1')`));
-    const docBefore=downloads.length;await evaluate(`document.querySelector('#tool-documents a[download]').click()`);
-    const documentDownload=await finishDownload(docBefore,'.pdf');assert.ok(documentDownload.bytes.subarray(0,5).toString()==='%PDF-');
-    assert.equal(documentDownload.download.suggestedFilename,'交接说明_converted(1).pdf');
-    await screenshotsFor('documents');
-    documentFails=true;await click('转换文档','#tool-documents');
-    await waitFor(`document.body.innerText.includes('扫描件暂不支持 OCR（隔离测试）')`);
-    notify('Document real FormData/XHR, renamed output download/PDF preview and error display passed');
-
-    await tab('数据工具');
-    await setValue('#tool-data [aria-label="数据工具输入"]','{"项目":"中文工具箱","count":2}');
-    await waitFor(`document.querySelector('#tool-data [aria-label="数据工具结果"]').value.includes('中文工具箱')`);
-    await evaluate(`void (window.__jsonInput = document.querySelector('#tool-data textarea'))`);
-    await click('English');
-    await waitFor(`document.querySelector('#tool-data [aria-label="Data tool input"]') !== null`);
-    assert.equal(await evaluate(`document.querySelector('#tool-data textarea') === window.__jsonInput && window.__jsonInput.value === '{"项目":"中文工具箱","count":2}'`), true);
-    await click('中文');
-    assert.equal(await evaluate(`document.querySelector('#tool-data [aria-label="时间戳"]')===null`),true);
-    await click('压缩','#tool-data');assert.equal(await evaluate(`document.querySelector('#tool-data [aria-label="数据工具结果"]').value`),'{"项目":"中文工具箱","count":2}');
-    await setValue('#tool-data [aria-label="数据工具输入"]','{"项目":');
-    await waitFor(`document.querySelector('#tool-data [role="status"]')?.textContent && document.querySelector('#tool-data [aria-label="数据工具结果"]').value===''`);
-    await click('Base64','#tool-data nav');
-    const chinese='你好，工具箱 👋';await setValue('#tool-data [aria-label="数据工具输入"]',chinese);
-    const encoded=Buffer.from(chinese).toString('base64');
-    await waitFor(`document.querySelector('#tool-data [aria-label="数据工具结果"]').value===${JSON.stringify(encoded)}`);
-    await click('解码','#tool-data');await setValue('#tool-data [aria-label="数据工具输入"]',encoded);
-    await waitFor(`document.querySelector('#tool-data [aria-label="数据工具结果"]').value===${JSON.stringify(chinese)}`);
-    await screenshotsFor('data');
-    await click('时间戳','#tool-data nav');await setValue('#tool-data [aria-label="时间戳"]','1700000000');
-    await waitFor(`document.querySelector('#tool-data [aria-label="日期和时间"]').value==='2023-11-15T06:13:20'`);
-    await setValue('#tool-data [aria-label="日期和时间"]','2026-11-13T12:34:56');
-    const expectedStamp=String(Date.parse('2026-11-13T12:34:56+08:00')/1000);
-    await waitFor(`document.querySelector('#tool-data [aria-label="时间戳"]').value===${JSON.stringify(expectedStamp)}`);
-    await setValue('#tool-data [aria-label="时间戳单位"]','milliseconds');
-    await waitFor(`document.querySelector('#tool-data [aria-label="时间戳"]').value===${JSON.stringify(String(Number(expectedStamp)*1000))}`);
-    assert.equal(await evaluate(`document.querySelector('#tool-data [aria-label="数据工具输入"]')===null`),true);
-    await screenshotsFor('timestamp');
-    await click('文件校验','#tool-data nav');
-    const content='工具箱校验测试\nabc123';const expectedHash=createHash('sha256').update(content).digest('hex');
-    await evaluate(`(() => {const transfer=new DataTransfer();transfer.items.add(new File([${JSON.stringify(content)}],'hash-fixture.txt',{type:'text/plain'}));const input=document.querySelector('#tool-data input[type=file]');input.files=transfer.files;input.dispatchEvent(new Event('change',{bubbles:true}))})()`);
-    await waitFor(`document.querySelector('#tool-data').innerText.includes(${JSON.stringify(expectedHash)})`);
-    await setValue('#tool-data input[placeholder="64 位 SHA-256，可留空"]',expectedHash.toUpperCase());
-    await waitFor(`document.querySelector('#tool-data').innerText.includes('校验一致，文件内容相同')`);
-    await setValue('#tool-data input[placeholder="64 位 SHA-256，可留空"]',(expectedHash[0]==='0'?'1':'0')+expectedHash.slice(1));
-    await waitFor(`document.querySelector('#tool-data').innerText.includes('校验值不同')`);
-    notify('Data JSON, UTF-8 Base64, timestamp round trip/units, integrated layout and real local hash passed');
-    await click('密码 / UUID','#tool-data nav');
-    const password = () => evaluate(`document.querySelector('#tool-data [aria-label="复制密码"]').previousElementSibling.textContent`);
-    const originalIdentifier = await evaluate(`document.querySelector('#tool-data [aria-label="复制UUID"]').previousElementSibling.textContent`);
-    assert.equal((await password()).length,16);
-    await setValue('#tool-data [aria-label="密码长度"]','6');
-    await waitFor(`document.querySelector('#tool-data').innerText.includes('6 位')`);
-    assert.equal((await password()).length,6,'Displayed password must immediately match its length setting');
-    await evaluate(`document.querySelector('#tool-data input[type=checkbox]').click()`);
-    assert.match(await password(),/^[a-zA-Z0-9]{6}$/,'Disabling symbols must update the displayed password');
-    await setValue('#tool-data [aria-label="密码长度"]','24');
-    await waitFor(`document.querySelector('#tool-data').innerText.includes('24 位')`);
-    assert.match(await password(),/^[a-zA-Z0-9]{24}$/);
-    await click('重新生成','#tool-data');
-    assert.match(await password(),/^[a-zA-Z0-9]{24}$/,'Manual generation must keep the current settings');
-    await evaluate(`Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async value=>{window.__copiedPassword=value;}}})`);
-    await evaluate(`document.querySelector('#tool-data [aria-label="复制密码"]').click()`);
-    assert.equal(await evaluate('window.__copiedPassword'),await password(),'Copy must use the displayed password');
-    assert.equal(await evaluate(`document.querySelector('#tool-data [aria-label="复制UUID"]').previousElementSibling.textContent`),originalIdentifier,'Password settings must not regenerate UUID');
-    notify('Password settings, current-value copy and independent UUID checked');
 
     assert.deepEqual(apiErrors,[],'Every API must be mocked');assert.deepEqual(externalErrors,[],'Unexpected external page request');
     assert.deepEqual(scriptErrors,[],'Browser runtime error');

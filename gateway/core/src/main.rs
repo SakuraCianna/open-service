@@ -3,9 +3,9 @@ mod i18n;
 
 mod applio;
 mod audio_preview;
-mod document_tools;
 mod drive_activity;
 mod features;
+mod initial_password;
 mod mail;
 mod model_library;
 mod monitor;
@@ -396,6 +396,7 @@ async fn auth_login(
     let role: String = row.get("role");
     let storage_dir: String = row.get("storage_dir");
     let quota_gb: i64 = row.get("quota_gb");
+    let must_change_password = role == "user" && req.password == INITIAL_FRIEND_PASSWORD;
 
     ensure_user_storage_dirs(&state.storage_root, &storage_dir).await?;
 
@@ -404,22 +405,8 @@ async fn auth_login(
     let now = now_unix();
     let expires_at = now + 7 * 86400;
 
-    sqlx::query(
-        r#"
-        INSERT INTO sessions (token_hash, user_id, email, role, created_at, expires_at, last_seen_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
-        "#,
-    )
-    .bind(&token_hash)
-    .bind(user_id)
-    .bind(&email)
-    .bind(&role)
-    .bind(now)
-    .bind(expires_at)
-    .bind(now)
-    .execute(&state.db)
-    .await
-    .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let session_user = SessionUser { id: user_id, email: email.clone(), storage_dir, role, quota_gb };
+    initial_password::persist_login_session(&state, &session_user, &password_hash, &token_hash, now, expires_at).await?;
 
     state.record_activity(&email, "portal", "已登录进入服务中心门户");
 
@@ -436,13 +423,7 @@ async fn auth_login(
 
     let body = serde_json::json!({
         "token": raw_token,
-        "user": {
-            "id": user_id,
-            "email": email,
-            "storage_dir": storage_dir,
-            "role": role,
-            "quota_gb": quota_gb
-        }
+        "user": initial_password::user_view(&session_user, must_change_password)
     });
 
     let mut resp = Json(body).into_response();
@@ -472,9 +453,10 @@ async fn auth_logout(
 async fn auth_me(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-) -> Result<Json<SessionUser>, Response> {
+) -> Result<Json<serde_json::Value>, Response> {
     let user = state.authenticate(&headers).await?;
-    Ok(Json(user))
+    let must_change_password = initial_password::must_change_password(&state, &user).await?;
+    Ok(Json(initial_password::user_view(&user, must_change_password)))
 }
 
 /// Caddy `forward_auth` 统一验票接口
@@ -2162,6 +2144,7 @@ async fn main() {
         .route("/api/auth/login", post(auth_login))
         .route("/api/auth/logout", post(auth_logout))
         .route("/api/auth/me", get(auth_me))
+        .route("/api/auth/initial-password", post(initial_password::change))
         .route("/api/auth/verify", get(auth_verify_forward))
         .route("/api/auth/send-code", post(auth_send_verification_code))
         .route(
@@ -2217,15 +2200,6 @@ async fn main() {
         // 工具箱：服务端 FFmpeg 音视频处理
         .route("/api/toolbox/media", post(features::run_media_toolbox))
         .route("/api/toolbox/audio/preview", get(audio_preview::waveform))
-        .route(
-            "/api/toolbox/documents/capabilities",
-            get(document_tools::capabilities),
-        )
-        .route(
-            "/api/toolbox/documents",
-            post(document_tools::convert)
-                .layer(axum::extract::DefaultBodyLimit::max(64 * 1024 * 1024)),
-        )
         // Applio 原生应用、独占容器与模型共享
         .route("/api/applio/workspace", get(features::get_applio_workspace))
         .route("/api/applio/runtime", post(applio::control_runtime))

@@ -1,6 +1,7 @@
 # Stage 1: 构建独立网盘子服务 (open-service-drive)
 FROM rust:1.99.1-slim-bookworm AS builder
 WORKDIR /build
+ENV CARGO_BUILD_JOBS=2
 COPY Cargo.toml Cargo.lock ./
 COPY gateway/core/Cargo.toml ./gateway/core/Cargo.toml
 COPY services/drive/Cargo.toml ./services/drive/Cargo.toml

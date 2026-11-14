@@ -8,8 +8,11 @@ import { en, zh } from '../src/i18n/resources.ts';
 const variables = (text) => [...text.matchAll(/{{\s*([^} ]+)\s*}}/g)].map((match) => match[1]).sort();
 
 test('every portal namespace has both languages and matching interpolation parameters', () => {
+  assert.deepEqual(Object.keys(zh).sort(), [
+    'app', 'applio', 'audiotools', 'auth', 'clipboard', 'common', 'downloader',
+    'embeddedtool', 'imagetools', 'lazypanel', 'publicshare', 'toolbox', 'watchparty',
+  ].sort(), 'The catalog must cover the active portal features');
   assert.deepEqual(Object.keys(en).sort(), Object.keys(zh).sort());
-  let checked = 0;
   for (const [namespace, entries] of Object.entries(zh)) {
     assert.deepEqual(Object.keys(en[namespace]).sort(), Object.keys(entries).sort(), namespace);
     for (const [key, text] of Object.entries(entries)) {
@@ -19,10 +22,8 @@ test('every portal namespace has both languages and matching interpolation param
       if (!['languageChinese', 'languageChineseAction'].includes(key)) {
         assert.doesNotMatch(en[namespace][key], /\p{Script=Han}/u, namespace + '.' + key);
       }
-      checked++;
     }
   }
-  assert.ok(checked >= 540, 'The catalog must cover the complete portal');
 });
 
 test('portal source has no untranslated Chinese labels or missing literal translation keys', async () => {

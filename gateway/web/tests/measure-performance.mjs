@@ -146,7 +146,7 @@ try {
       if (label.startsWith('after') && scenario.mock) {
         assert.ok(ready, `${scenario.name} must become usable`);
         assert.deepEqual(requests.filter((request) => /^https:\/\/fonts\.(googleapis|gstatic)\.com\//.test(request.url)), [], 'Fonts must work without external requests');
-        const featureChunk = /\/(?:WatchPartyView|ApplioView|DownloaderView|PublicShareView|ToolboxView|AudioTools|ImageTools|DocumentTools|DataTools)-[^/]+\.js$/;
+        const featureChunk = /\/(?:WatchPartyView|ApplioView|DownloaderView|PublicShareView|ToolboxView|AudioTools|ImageTools)-[^/]+\.js$/;
         assert.ok(!requests.some((request) => featureChunk.test(new URL(request.url).pathname)), 'Initial login/drive must not request unused feature chunks');
         if (scenario.fontDelay) assert.ok(result.fcp < scenario.fontDelay, 'Delayed external font endpoint must not hold the first paint');
         if (scenario.name === 'local-authenticated') {
@@ -166,7 +166,7 @@ try {
           await click('音频编辑');
           await waitFor(`document.querySelector('[aria-label="添加音频"]') !== null`);
           assert.ok(chunkLoaded('ToolboxView') && chunkLoaded('AudioTools'));
-          assert.ok(!chunkLoaded('ImageTools') && !chunkLoaded('DocumentTools') && !chunkLoaded('DataTools'));
+          assert.ok(!chunkLoaded('ImageTools'));
           failImageChunk = true;
           await click('图片处理');
           await waitFor(`document.body.innerText.includes('页面没能加载，请刷新重试。')`);
@@ -180,8 +180,8 @@ try {
           await waitFor(`document.querySelector('#tool-convert [role=alert]') !== null`);
           await click('数据工具');
           await waitFor(`document.querySelector('#tool-data [role=alert]') !== null`);
-          assert.ok(!chunkLoaded('DocumentTools') && !chunkLoaded('DataTools'), 'Legacy document and data code stays out of the portal');
-          result.lazyLoading = { initialFeaturesDeferred: true, largeTabsLoadedOnVisit: true, legacyToolsExcluded: true, failedImportShowsRetry: true, reloadRetrySucceeded: true };
+          assert.ok(await evaluate(`document.querySelector('#tool-convert iframe') === null && document.querySelector('#tool-data iframe') === null`), 'Unavailable tools must not open frames');
+          result.lazyLoading = { initialFeaturesDeferred: true, largeTabsLoadedOnVisit: true, failedHealthDoesNotOpenFrames: true, failedImportShowsRetry: true, reloadRetrySucceeded: true };
           console.log('On-demand toolbox chunks and failed-import retry verified');
         }
       }
