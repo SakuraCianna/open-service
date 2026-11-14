@@ -7,6 +7,7 @@ import {
   FileText,
   Upload,
   FolderPlus,
+  FolderInput,
   Download,
   Share2,
   Trash2,
@@ -39,6 +40,8 @@ import {
 import {
   AdminUserItem,
   FileItem,
+  DriveOperationResult,
+  DriveMoveResponse,
   ListFilesResponse,
   MonitorSnapshot,
   ServiceStatusView,
@@ -48,10 +51,12 @@ import {
 } from './types';
 import { computeFileSha256, formatBytes } from './utils/sha256';
 import { copyText } from './utils/clipboard';
-import { readTextPreview, TEXT_PREVIEW_LIMIT } from './utils/preview';
 import { AuthView } from './components/AuthView';
 import { LazyPanel } from './components/LazyPanel';
 import { LanguageSwitch } from './components/LanguageSwitch';
+import { ConfirmDialog } from './components/ConfirmDialog';
+import { DriveMoveDialog, DriveOperationResults } from './components/DriveMoveDialog';
+import { DrivePreview, isPreviewable } from './components/DrivePreview';
 
 const PublicShareView = lazy(() => import('./components/PublicShareView').then((module) => ({ default: module.PublicShareView })));
 const WatchPartyView = lazy(() => import('./components/WatchPartyView').then((module) => ({ default: module.WatchPartyView })));
@@ -71,6 +76,7 @@ type TabKey =
 
 type ServiceAction = 'start' | 'stop' | 'restart' | 'enable' | 'disable';
 type ServiceOperation = { action: ServiceAction; acknowledged: boolean; startedAt: number };
+type DeleteConfirmation = { kind: 'files'; items: FileItem[] } | { kind: 'user'; user: AdminUserItem };
 
 function serviceRuntime(service: ServiceStatusView): 'builtin' | 'native' | 'container' {
   return service.runtime_kind || (service.service_id === 'applio' ? 'container' : service.service_id === 'drive' ? 'native' : 'builtin');
@@ -170,16 +176,22 @@ const PortalApp: React.FC<{ location: ReturnType<typeof readLocation> }> = ({ lo
   const [shareDays, setShareDays] = useState<number>(7);
   const [copiedToken, setCopiedToken] = useState<string | null>(null);
   const [isDraggingOver, setIsDraggingOver] = useState(false);
+  const [selectedPaths, setSelectedPaths] = useState<Set<string>>(() => new Set());
+  const [confirmation, setConfirmation] = useState<DeleteConfirmation | null>(null);
+  const [moveItems, setMoveItems] = useState<FileItem[] | null>(null);
+  const [driveBusy, setDriveBusy] = useState(false);
+  const [driveActionError, setDriveActionError] = useState<string | null>(null);
+  const [driveResults, setDriveResults] = useState<DriveOperationResult[]>([]);
+  const mutationRequestRef = useRef<AbortController | null>(null);
+  const driveContextKey = `${user?.id ?? ''}:${accountGenerationRef.current}:${driveScope}:${currentPath}:${activeTab}`;
+  const driveContextRef = useRef(driveContextKey);
+  driveContextRef.current = driveContextKey;
+  const canWriteDrive = Boolean(user && (driveScope === 'personal' || user.role === 'admin'));
 
   // 网盘重命名与在线预览弹窗状态
   const [renameTarget, setRenameTarget] = useState<FileItem | null>(null);
   const [renameValue, setRenameValue] = useState('');
   const [previewItem, setPreviewItem] = useState<FileItem | null>(null);
-  const [previewText, setPreviewText] = useState<string>('');
-  const [previewLoadError, setPreviewLoadError] = useState<string | null>(null);
-  const [previewLoading, setPreviewLoading] = useState(false);
-  const [previewTruncated, setPreviewTruncated] = useState(false);
-  const previewRequestRef = useRef<AbortController | null>(null);
 
   // 从网盘直接带视频跳转到放映室
   const [preselectedWatchVideo, setPreselectedWatchVideo] = useState<{
@@ -235,7 +247,14 @@ const PortalApp: React.FC<{ location: ReturnType<typeof readLocation> }> = ({ lo
     for (const request of uploadRequestsRef.current.values()) request.abort();
     uploadRequestsRef.current.clear();
     driveRequestRef.current?.abort();
-    previewRequestRef.current?.abort();
+    mutationRequestRef.current?.abort();
+    mutationRequestRef.current = null;
+    setSelectedPaths(new Set());
+    setConfirmation(null);
+    setMoveItems(null);
+    setDriveBusy(false);
+    setDriveActionError(null);
+    setDriveResults([]);
     pausedTasksRef.current.clear();
     setUploadQueue([]);
     setMonitor(null);
@@ -253,10 +272,6 @@ const PortalApp: React.FC<{ location: ReturnType<typeof readLocation> }> = ({ lo
     setInviteResult(null);
     setInviting(false);
     setPreviewItem(null);
-    setPreviewText('');
-    setPreviewLoadError(null);
-    setPreviewLoading(false);
-    setPreviewTruncated(false);
     setRenameTarget(null);
     setRenameValue('');
     setNewFolderName('');
@@ -281,7 +296,7 @@ const PortalApp: React.FC<{ location: ReturnType<typeof readLocation> }> = ({ lo
     for (const request of accountRequestsRef.current) request.abort();
     for (const request of uploadRequestsRef.current.values()) request.abort();
     driveRequestRef.current?.abort();
-    previewRequestRef.current?.abort();
+    mutationRequestRef.current?.abort();
     if (toastTimeoutRef.current) clearTimeout(toastTimeoutRef.current);
   }, []);
 
@@ -414,6 +429,21 @@ const PortalApp: React.FC<{ location: ReturnType<typeof readLocation> }> = ({ lo
   }, [user, driveScope, currentPath]);
 
   useEffect(() => {
+    mutationRequestRef.current?.abort();
+    mutationRequestRef.current = null;
+    setSelectedPaths(new Set());
+    setConfirmation(null);
+    setMoveItems(null);
+    setDriveBusy(false);
+    setDriveActionError(null);
+    setDriveResults([]);
+    setPreviewItem(null);
+    setRenameTarget(null);
+    setShareModalFile(null);
+    setShowMkdirModal(false);
+  }, [user?.id, driveScope, currentPath, activeTab]);
+
+  useEffect(() => {
     if (user?.role === 'admin' && activeTab === 'users') {
       loadAdminUsers();
     }
@@ -428,7 +458,7 @@ const PortalApp: React.FC<{ location: ReturnType<typeof readLocation> }> = ({ lo
     targetDir: string,
     existingTaskId?: string
   ) => {
-    if (!accountRef.current || (existingTaskId && uploadRequestsRef.current.has(existingTaskId))) return false;
+    if (!accountRef.current || (scope === 'public' && accountRef.current.role !== 'admin') || (existingTaskId && uploadRequestsRef.current.has(existingTaskId))) return false;
     const generation = accountGenerationRef.current;
     const taskId = existingTaskId || `${Date.now()}-${++uploadTaskIdRef.current}`;
     const controller = new AbortController();
@@ -595,7 +625,8 @@ const PortalApp: React.FC<{ location: ReturnType<typeof readLocation> }> = ({ lo
 
   const handleCreateFolder = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newFolderName.trim()) return;
+    if (!canWriteDrive || driveBusy || !newFolderName.trim()) return;
+    const context = driveContextKey;
     const targetPath = currentPath
       ? `${currentPath}/${newFolderName.trim()}`
       : newFolderName.trim();
@@ -604,7 +635,7 @@ const PortalApp: React.FC<{ location: ReturnType<typeof readLocation> }> = ({ lo
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ scope: driveScope, path: targetPath }),
     });
-    if (!result) return;
+    if (!result || context !== driveContextRef.current) return;
     const { data } = result;
     if (result.ok) {
       setNewFolderName('');
@@ -618,7 +649,8 @@ const PortalApp: React.FC<{ location: ReturnType<typeof readLocation> }> = ({ lo
 
   const handleRenameSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!renameTarget || !renameValue.trim()) return;
+    if (!canWriteDrive || driveBusy || !renameTarget || !renameValue.trim()) return;
+    const context = driveContextKey;
     const result = await accountJson('/api/drive/rename', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -628,7 +660,7 @@ const PortalApp: React.FC<{ location: ReturnType<typeof readLocation> }> = ({ lo
         new_name: renameValue.trim(),
       }),
     });
-    if (!result) return;
+    if (!result || context !== driveContextRef.current) return;
     const { data } = result;
     if (result.ok) {
       setRenameTarget(null);
@@ -660,67 +692,134 @@ const PortalApp: React.FC<{ location: ReturnType<typeof readLocation> }> = ({ lo
     }
   };
 
-  const openFilePreview = async (item: FileItem) => {
-    previewRequestRef.current?.abort();
+  const openFilePreview = (item: FileItem) => setPreviewItem(item);
+
+  const closeDriveDialogs = () => {
+    if (mutationRequestRef.current) return;
+    setConfirmation(null);
+    setMoveItems(null);
+    setDriveActionError(null);
+    setDriveResults([]);
+  };
+
+  const askDeleteFiles = (items: FileItem[]) => {
+    if (!canWriteDrive || mutationRequestRef.current || !items.length) return;
+    setDriveActionError(null);
+    setDriveResults([]);
+    setConfirmation({ kind: 'files', items });
+  };
+
+  const askMoveFiles = (items: FileItem[]) => {
+    if (!canWriteDrive || mutationRequestRef.current || !items.length) return;
+    setDriveActionError(null);
+    setDriveResults([]);
+    setMoveItems(items);
+  };
+
+  const runFileOperation = async (kind: 'delete' | 'move', items: FileItem[], targetDir?: string) => {
+    if (!canWriteDrive || mutationRequestRef.current || !items.length) return;
     const controller = registerRequest();
-    previewRequestRef.current = controller;
+    mutationRequestRef.current = controller;
+    const context = driveContextKey;
     const generation = accountGenerationRef.current;
-    setPreviewItem(item);
-    setPreviewText('');
-    setPreviewLoadError(null);
-    setPreviewTruncated(false);
-    if (
-      /\.(txt|md|json|toml|yaml|yml|log|csv|ini|conf|rs|py|ts|tsx|js|sh|ps1)$/i.test(
-        item.name
-      )
-    ) {
-      setPreviewLoading(true);
-      try {
-        const res = await fetch(
-          `/api/drive/download?inline=1&scope=${encodeURIComponent(
-            driveScope
-          )}&path=${encodeURIComponent(item.rel_path)}`,
-          { signal: controller.signal, headers: { Range: `bytes=0-${TEXT_PREVIEW_LIMIT - 1}` } }
-        );
-        if (!res.ok) throw new Error(msg("app.text_45d07e9112"));
-        const preview = await readTextPreview(res, controller.signal);
-        if (!controller.signal.aborted && generation === accountGenerationRef.current && previewRequestRef.current === controller) {
-          setPreviewText(preview.text);
-          setPreviewTruncated(preview.truncated || item.size > TEXT_PREVIEW_LIMIT);
+    const scope = driveScope;
+    const sourcePath = currentPath;
+    const current = () => !controller.signal.aborted && generation === accountGenerationRef.current && context === driveContextRef.current;
+    setDriveBusy(true);
+    setDriveActionError(null);
+    setDriveResults([]);
+    try {
+      let results: DriveOperationResult[];
+      if (kind === 'move') {
+        const response = await fetch('/api/drive/move', {
+          method: 'POST', signal: controller.signal, headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ scope, paths: items.map((item) => item.rel_path), target_dir: targetDir }),
+        });
+        const data = await response.json();
+        if (!current()) return;
+        if (!response.ok) throw new Error(apiMessage(data) || msg('common.unknownError'));
+        results = (data as DriveMoveResponse).results;
+      } else {
+        results = [];
+        for (const item of items) {
+          if (!current()) return;
+          try {
+            const response = await fetch(`/api/drive/item?scope=${encodeURIComponent(scope)}&path=${encodeURIComponent(item.rel_path)}`, { method: 'DELETE', signal: controller.signal });
+            const data = await response.json().catch(() => ({}));
+            results.push({ path: item.rel_path, ok: response.ok, ...(!response.ok ? { error: apiMessage(data) || msg('app.text_c228558cf2') } : {}) });
+          } catch (cause) {
+            if (controller.signal.aborted) return;
+            results.push({ path: item.rel_path, ok: false, error: msg('app.text_8407ceab37') });
+          }
         }
-      } catch (err: any) {
-        if (!controller.signal.aborted && generation === accountGenerationRef.current) {
-          setPreviewLoadError(msg("app.text_38f63f4abd"));
-          notify('err', err.message);
-        }
-      } finally {
-        if (!controller.signal.aborted && previewRequestRef.current === controller) setPreviewLoading(false);
-        accountRequestsRef.current.delete(controller);
       }
-    } else {
-      setPreviewLoading(false);
+      if (!current()) return;
+      const failed = new Set(results.filter((result) => !result.ok).map((result) => result.path));
+      const remaining = items.filter((item) => failed.has(item.rel_path));
+      const succeeded = results.filter((result) => result.ok).length;
+      setSelectedPaths((previous) => {
+        const next = new Set(previous);
+        for (const item of items) next.delete(item.rel_path);
+        for (const path of failed) next.add(path);
+        return next;
+      });
+      setDriveResults(results);
+      void loadDriveFiles(scope, sourcePath);
+      void loadShares();
+      if (remaining.length) {
+        if (kind === 'move') setMoveItems(remaining);
+        else setConfirmation({ kind: 'files', items: remaining });
+      } else {
+        setMoveItems(null);
+        setConfirmation(null);
+        notify('ok', kind === 'move' ? msg('common.movedCount', { count: succeeded }) : msg('common.deletedCount', { count: succeeded }));
+      }
+    } catch (cause: any) {
+      if (current()) setDriveActionError(cause.message || msg('app.text_8407ceab37'));
+    } finally {
       accountRequestsRef.current.delete(controller);
+      if (mutationRequestRef.current === controller) {
+        mutationRequestRef.current = null;
+        if (current()) setDriveBusy(false);
+      }
     }
   };
 
-  const handleDeleteItem = async (relPath: string, name: string) => {
-    if (!window.confirm(tr("app.text_1a9d9de93d", { p0: name }))) return;
-    const result = await accountJson(
-      `/api/drive/item?scope=${encodeURIComponent(driveScope)}&path=${encodeURIComponent(relPath)}`,
-      { method: 'DELETE' }
-    );
-    if (!result) return;
-    if (result.ok) {
-      loadDriveFiles();
-      loadShares();
-      notify('ok', msg("app.text_637a8ec7d7", { p0: name }));
-    } else {
-      notify('err', apiMessage(result.data) || msg("app.text_c228558cf2"));
+  const confirmDelete = async () => {
+    if (!confirmation || mutationRequestRef.current) return;
+    if (confirmation.kind === 'files') {
+      await runFileOperation('delete', confirmation.items);
+      return;
+    }
+    if (accountRef.current?.role !== 'admin') return;
+    const controller = registerRequest();
+    mutationRequestRef.current = controller;
+    const context = driveContextKey;
+    const generation = accountGenerationRef.current;
+    const current = () => !controller.signal.aborted && generation === accountGenerationRef.current && context === driveContextRef.current;
+    setDriveBusy(true);
+    setDriveActionError(null);
+    try {
+      const response = await fetch(`/api/admin/users/${confirmation.user.id}`, { method: 'DELETE', signal: controller.signal });
+      const data = await response.json().catch(() => ({}));
+      if (!current()) return;
+      if (!response.ok) throw new Error(apiMessage(data) || msg('app.text_be9b71df97'));
+      setConfirmation(null);
+      void loadAdminUsers();
+      notify('ok', msg('common.accountDeleted'));
+    } catch (cause: any) {
+      if (current()) setDriveActionError(cause.message || msg('app.text_8407ceab37'));
+    } finally {
+      accountRequestsRef.current.delete(controller);
+      if (mutationRequestRef.current === controller) {
+        mutationRequestRef.current = null;
+        if (current()) setDriveBusy(false);
+      }
     }
   };
-
   const handleCreateShare = async () => {
     if (!shareModalFile) return;
+    const context = driveContextKey;
     const result = await accountJson('/api/drive/shares', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -730,7 +829,7 @@ const PortalApp: React.FC<{ location: ReturnType<typeof readLocation> }> = ({ lo
         expires_in_days: shareDays,
       }),
     });
-    if (!result) return;
+    if (!result || context !== driveContextRef.current) return;
     const { data } = result;
     if (result.ok) {
       setShareModalFile(null);
@@ -916,6 +1015,8 @@ const PortalApp: React.FC<{ location: ReturnType<typeof readLocation> }> = ({ lo
       ? item.name.toLowerCase().includes(searchQuery.trim().toLowerCase())
       : true
   );
+  const selectedItems = (visibleDriveData?.items || []).filter((item) => selectedPaths.has(item.rel_path));
+  const allVisibleSelected = filteredDriveItems.length > 0 && filteredDriveItems.every((item) => selectedPaths.has(item.rel_path));
 
   const renderFileIcon = (item: FileItem) => {
     if (item.is_dir) {
@@ -1183,7 +1284,7 @@ const PortalApp: React.FC<{ location: ReturnType<typeof readLocation> }> = ({ lo
                 onDrop={(e) => {
                   e.preventDefault();
                   setIsDraggingOver(false);
-                  if (driveScope === 'public' && user.role !== 'admin') return;
+                  if (!canWriteDrive || driveBusy) return;
                   const files = e.dataTransfer.files;
                   if (files && files.length > 0) {
                     Array.from(files).forEach((f) =>
@@ -1238,9 +1339,10 @@ const PortalApp: React.FC<{ location: ReturnType<typeof readLocation> }> = ({ lo
                     </div>
                   </div>
 
-                  {(driveScope === 'personal' || user.role === 'admin') && (
+                  {canWriteDrive && (
                     <div className="flex items-center gap-2.5">
                       <button
+                        disabled={driveBusy}
                         onClick={() => setShowMkdirModal(true)}
                         className="px-4 py-2 rounded-full bg-[#F0F4F9] hover:bg-[#E9EEF6] text-[#1F1F1F] text-xs font-medium inline-flex items-center gap-1.5 transition cursor-pointer"
                       >
@@ -1254,6 +1356,7 @@ const PortalApp: React.FC<{ location: ReturnType<typeof readLocation> }> = ({ lo
                         onChange={handleFileSelect}
                       />
                       <button
+                        disabled={driveBusy}
                         onClick={() => fileInputRef.current?.click()}
                         className="px-5 py-2 rounded-full bg-[#0B57D0] hover:bg-[#0842A0] text-white text-xs font-medium inline-flex items-center gap-1.5 transition cursor-pointer"
                       >
@@ -1369,11 +1472,23 @@ const PortalApp: React.FC<{ location: ReturnType<typeof readLocation> }> = ({ lo
                   </div>
                 )}
 
+                {canWriteDrive && selectedItems.length > 0 && <div data-testid="drive-selection-toolbar" className="flex flex-wrap items-center gap-2 rounded-2xl bg-[#E8F0FE] px-4 py-3 text-sm text-[#0B57D0]">
+                  <span className="mr-auto font-medium" role="status">{tr('common.selectedCount', { count: selectedItems.length })}</span>
+                  <button type="button" disabled={driveBusy} aria-label={tr('common.moveSelected')} onClick={() => askMoveFiles(selectedItems)} className="inline-flex items-center gap-2 rounded-full px-3 py-2 hover:bg-white/70 disabled:opacity-50"><FolderInput className="h-4 w-4" />{tr('common.move')}</button>
+                  <button type="button" disabled={driveBusy} aria-label={tr('common.deleteSelected')} onClick={() => askDeleteFiles(selectedItems)} className="inline-flex items-center gap-2 rounded-full px-3 py-2 text-[#B3261E] hover:bg-white/70 disabled:opacity-50"><Trash2 className="h-4 w-4" />{tr('app.text_2f9daa8289')}</button>
+                  <button type="button" disabled={driveBusy} aria-label={tr('common.clearSelection')} onClick={() => setSelectedPaths(new Set())} className="rounded-full p-2 hover:bg-white/70 disabled:opacity-50"><X className="h-4 w-4" /></button>
+                </div>}
+
                 {/* 文件列表 */}
                 <div className="overflow-x-auto">
                   <table className="w-full text-left border-collapse">
                     <thead>
                       <tr className="border-b border-[#E1E3E1] text-xs text-[#444746]">
+                        {canWriteDrive && <th className="w-10 py-3 pl-4"><input type="checkbox" data-testid="drive-select-all" aria-label={tr('common.selectVisible')} checked={allVisibleSelected}
+                          ref={(element) => { if (element) element.indeterminate = !allVisibleSelected && filteredDriveItems.some((item) => selectedPaths.has(item.rel_path)); }}
+                          disabled={driveBusy || !filteredDriveItems.length} onChange={() => setSelectedPaths((old) => {
+                            const next = new Set(old); for (const item of filteredDriveItems) { if (allVisibleSelected) next.delete(item.rel_path); else next.add(item.rel_path); } return next;
+                          })} className="h-4 w-4 cursor-pointer accent-[#0B57D0]" /></th>}
                         <th className="py-3 px-4 font-medium">{tr("app.text_d44e9b3d3b")}</th>
                         <th className="py-3 px-4 font-medium">{tr("app.text_50db7447b9")}</th>
                         <th className="py-3 px-4 font-medium">{tr("app.text_257bbcc44c")}</th>
@@ -1383,7 +1498,7 @@ const PortalApp: React.FC<{ location: ReturnType<typeof readLocation> }> = ({ lo
                     <tbody className="divide-y divide-[#E1E3E1]/60 text-sm">
                       {filteredDriveItems.length === 0 && (
                         <tr>
-                          <td colSpan={4} className="py-12 text-center text-xs text-[#747775]">{tr("app.text_5b08400aac")}</td>
+                          <td colSpan={canWriteDrive ? 5 : 4} className="py-12 text-center text-xs text-[#747775]">{tr("app.text_5b08400aac")}</td>
                         </tr>
                       )}
                       {filteredDriveItems.map((item) => {
@@ -1393,7 +1508,9 @@ const PortalApp: React.FC<{ location: ReturnType<typeof readLocation> }> = ({ lo
                           !item.is_dir && /\.(wav|mp3|flac|ogg|m4a|aac)$/i.test(item.name);
 
                         return (
-                          <tr key={item.rel_path} className="hover:bg-[#F8FAFD] transition">
+                          <tr key={item.rel_path} className={selectedPaths.has(item.rel_path) ? 'bg-[#E8F0FE]/60 transition' : 'hover:bg-[#F8FAFD] transition'}>
+                            {canWriteDrive && <td className="py-3 pl-4"><input type="checkbox" data-drive-select={item.rel_path} aria-label={tr('common.selectItem', { name: item.name })} checked={selectedPaths.has(item.rel_path)} disabled={driveBusy}
+                              onChange={() => setSelectedPaths((old) => { const next = new Set(old); if (next.has(item.rel_path)) next.delete(item.rel_path); else next.add(item.rel_path); return next; })} className="h-4 w-4 cursor-pointer accent-[#0B57D0]" /></td>}
                             <td className="py-3 px-4">
                               {item.is_dir ? (
                                 <button
@@ -1472,9 +1589,11 @@ const PortalApp: React.FC<{ location: ReturnType<typeof readLocation> }> = ({ lo
                                 </>
                               )}
 
-                              {(driveScope === 'personal' || user.role === 'admin') && (
+                              {canWriteDrive && (
                                 <>
+                                  <button type="button" disabled={driveBusy} aria-label={tr('common.moveItem', { name: item.name })} onClick={() => askMoveFiles([item])} className="inline-flex items-center gap-1 rounded-full px-2.5 py-1.5 text-xs font-medium text-[#444746] transition hover:bg-[#E9EEF6] disabled:opacity-50"><FolderInput className="h-3.5 w-3.5" />{tr('common.move')}</button>
                                   <button
+                                    disabled={driveBusy}
                                     onClick={() => {
                                       setRenameTarget(item);
                                       setRenameValue(item.name);
@@ -1483,7 +1602,8 @@ const PortalApp: React.FC<{ location: ReturnType<typeof readLocation> }> = ({ lo
                                   >
                                     <Edit3 className="w-3.5 h-3.5" />{tr("app.text_0d0cbac2ee")}</button>
                                   <button
-                                    onClick={() => handleDeleteItem(item.rel_path, item.name)}
+                                    disabled={driveBusy}
+                                    onClick={() => askDeleteFiles([item])}
                                     className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full hover:bg-[#FCE8E6] text-[#B3261E] text-xs font-medium transition cursor-pointer"
                                   >
                                     <Trash2 className="w-3.5 h-3.5" />{tr("app.text_2f9daa8289")}</button>
@@ -2052,13 +2172,12 @@ const PortalApp: React.FC<{ location: ReturnType<typeof readLocation> }> = ({ lo
                                     {u.is_active ? tr("app.text_296de0e31f") : tr("app.text_a8c3698b5b")}
                                   </button>
                                   <button
-                                    onClick={async () => {
-                                      if (!window.confirm(tr("app.text_fe9d0c6e09", { p0: u.email }))) return;
-                                      const result = await accountJson(`/api/admin/users/${u.id}`, {
-                                        method: 'DELETE',
-                                      });
-                                      if (result?.ok) loadAdminUsers();
-                                      else if (result) notify('err', apiMessage(result.data) || msg("app.text_be9b71df97"));
+                                    disabled={driveBusy}
+                                    onClick={() => {
+                                      if (mutationRequestRef.current) return;
+                                      setDriveActionError(null);
+                                      setDriveResults([]);
+                                      setConfirmation({ kind: 'user', user: u });
                                     }}
                                     className="px-3 py-1 rounded-full hover:bg-[#FCE8E6] text-[#B3261E] cursor-pointer"
                                   >{tr("app.text_2f9daa8289")}</button>
@@ -2078,89 +2197,22 @@ const PortalApp: React.FC<{ location: ReturnType<typeof readLocation> }> = ({ lo
         </main>
       </div>
 
-      {/* 在线文件预览弹窗 */}
-      {previewItem && (
-        <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl p-6 w-full max-w-3xl space-y-4 shadow-xl max-h-[90vh] flex flex-col">
-            <div className="flex items-center justify-between border-b border-[#E1E3E1] pb-3">
-              <div className="min-w-0">
-                <h3 className="text-sm font-medium text-[#1F1F1F] truncate">
-                  {previewItem.name}
-                </h3>
-                <span className="text-[11px] font-mono-google text-[#747775]">
-                  {formatBytes(previewItem.size)}
-                </span>
-              </div>
-              <div className="flex items-center gap-2">
-                <a
-                  href={`/api/drive/download?scope=${encodeURIComponent(
-                    driveScope
-                  )}&path=${encodeURIComponent(previewItem.rel_path)}`}
-                  download={previewItem.name}
-                  className="px-3.5 py-1.5 rounded-full bg-[#D3E3FD] text-[#041E49] text-xs font-medium inline-flex items-center gap-1"
-                >
-                  <Download className="w-3.5 h-3.5" />{tr("app.text_4673a23061")}</a>
-                <button
-                  onClick={() => {
-                    previewRequestRef.current?.abort();
-                    setPreviewItem(null);
-                    setPreviewText('');
-                    setPreviewLoading(false);
-                  }}
-                  className="p-1.5 rounded-full hover:bg-[#F0F4F9] text-[#444746] cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
-
-            <div className="flex-1 overflow-y-auto flex items-center justify-center bg-[#F8FAFD] rounded-2xl p-4 min-h-[240px]">
-              {/\.(mp4|webm|mov|mkv)$/i.test(previewItem.name) ? (
-                <video
-                  controls
-                  autoPlay
-                  src={`/api/drive/download?inline=1&scope=${encodeURIComponent(
-                    driveScope
-                  )}&path=${encodeURIComponent(previewItem.rel_path)}`}
-                  className="max-h-[65vh] w-full rounded-xl bg-black"
-                />
-              ) : /\.(wav|mp3|flac|ogg|m4a|aac)$/i.test(previewItem.name) ? (
-                <div className="w-full max-w-md space-y-3 text-center py-8">
-                  <Music className="w-10 h-10 text-[#0B57D0] mx-auto" />
-                  <div className="text-xs font-medium text-[#1F1F1F]">{previewItem.name}</div>
-                  <audio
-                    controls
-                    autoPlay
-                    src={`/api/drive/download?inline=1&scope=${encodeURIComponent(
-                      driveScope
-                    )}&path=${encodeURIComponent(previewItem.rel_path)}`}
-                    className="w-full"
-                  />
-                </div>
-              ) : /\.(png|jpg|jpeg|webp|gif|svg)$/i.test(previewItem.name) ? (
-                <img
-                  src={`/api/drive/download?inline=1&scope=${encodeURIComponent(
-                    driveScope
-                  )}&path=${encodeURIComponent(previewItem.rel_path)}`}
-                  alt={previewItem.name}
-                  className="max-h-[65vh] object-contain rounded-xl"
-                />
-              ) : previewLoading ? (
-                <div className="text-xs text-[#747775] py-12">{tr("app.text_689bd6d664")}</div>
-              ) : previewText || /\.(txt|md|json|toml|yaml|yml|log|csv|ini|conf|rs|py|ts|tsx|js|sh|ps1)$/i.test(previewItem.name) ? (
-                <div className="w-full self-start space-y-3">
-                  {previewTruncated && <p className="text-xs text-[#747775]">{tr("app.text_b90c3fb762")}</p>}
-                  <pre className="text-xs font-mono-google text-[#1F1F1F] whitespace-pre-wrap break-all p-2">{previewLoadError ? displayMessage(previewLoadError) : previewText || tr("app.text_4348cd94ac")}</pre>
-                </div>
-              ) : (
-                <div className="text-xs text-[#747775] py-12">{tr("app.text_3a060413fc")}</div>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* 重命名弹窗 */}
+      {confirmation && <ConfirmDialog
+        key={driveContextKey + confirmation.kind}
+        title={confirmation.kind === 'user' ? tr('common.deleteAccountTitle') : tr('common.deleteTitle')}
+        description={confirmation.kind === 'user' ? tr('app.text_fe9d0c6e09', { p0: confirmation.user.email }) : confirmation.items.length === 1
+          ? tr('common.deleteItemDescription', { name: confirmation.items[0].name }) : tr('common.deleteItemsDescription', { count: confirmation.items.length })}
+        busy={driveBusy} error={driveActionError ? displayMessage(driveActionError) : null}
+        onClose={closeDriveDialogs} onConfirm={() => { void confirmDelete(); }}
+        testId={confirmation.kind === 'user' ? 'admin-delete-confirm' : 'drive-delete-confirm'}>
+        {confirmation.kind === 'files' && <DriveOperationResults results={driveResults} />}
+      </ConfirmDialog>}
+      {moveItems && <DriveMoveDialog key={driveContextKey} items={moveItems} scope={driveScope} accountKey={`${user.id}:${accountGenerationRef.current}`}
+        initialPath={currentPath} busy={driveBusy} error={driveActionError} results={driveResults}
+        onClose={closeDriveDialogs} onMove={(target) => { void runFileOperation('move', moveItems, target); }} />}
+      {previewItem && <DrivePreview key={driveContextKey} item={previewItem}
+        items={(visibleDriveData?.items || []).filter(isPreviewable)} scope={driveScope} accountKey={`${user.id}:${accountGenerationRef.current}`}
+        onClose={() => setPreviewItem(null)} onNavigate={setPreviewItem} />}
       {renameTarget && (
         <div className="fixed inset-0 bg-black/30 z-50 flex items-center justify-center p-4">
           <form

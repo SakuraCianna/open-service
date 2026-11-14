@@ -6,7 +6,7 @@ x-tools: &tools
     context: .
     dockerfile: tools/docker/Dockerfile
   working_dir: /workspace
-  environment:
+  environment: &tools-environment
     HOME: /workspace/target/home
     TMPDIR: /workspace/target/tmp
     TMP: /workspace/target/tmp
@@ -46,3 +46,9 @@ services:
   test-python:
     <<: *tools
     command: [python]
+  test-drive:
+    <<: *tools
+    environment:
+      <<: *tools-environment
+      CARGO_TARGET_DIR: /workspace/.build/drive-target
+    command: [drive-integration]

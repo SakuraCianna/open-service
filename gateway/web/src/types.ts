@@ -85,6 +85,22 @@ export interface ListFilesResponse {
   items: FileItem[];
 }
 
+export interface DriveOperationResult {
+  path: string;
+  ok: boolean;
+  rel_path?: string;
+  filename?: string;
+  error?: string;
+  code?: string;
+  params?: Record<string, unknown>;
+}
+
+export interface DriveMoveResponse {
+  results: DriveOperationResult[];
+  succeeded: number;
+  failed: number;
+}
+
 export interface ShareItem {
   token: string;
   owner_email: string;

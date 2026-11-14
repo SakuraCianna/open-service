@@ -306,7 +306,7 @@ export async function runToolboxBrowser({ onProgress } = {}) {
     };
 
     await page.send('Page.navigate',{url:origin});
-    await waitFor(`document.body.innerText.includes('我的网盘')`);
+    await waitFor(`document.body?.innerText.includes('我的网盘')`);
     await click('工具箱','#service-navigation');
     await tab('音频编辑');
     await waitFor(`document.querySelector('#tool-audio [aria-label="选择音频"]')?.value`);

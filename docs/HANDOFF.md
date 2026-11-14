@@ -109,7 +109,7 @@ F:\open-service\
 
 ### 4.1 账号与权限
 
-邮箱为唯一账号。管理员首次初始化来自环境配置，好友由管理界面邀请，生成 6 位随机初始密码并尝试 SMTP 通知；默认配额 50 GB，管理员可设 1–700 GB。
+邮箱为唯一账号。管理员首次初始化来自环境配置，好友由管理界面邀请，初始密码固定为 `123456` 并尝试 SMTP 通知；默认配额 50 GB，管理员可设 1–700 GB。
 
 密码使用 Argon2；会话为随机 Token，数据库保存 SHA-256，支持 HttpOnly Cookie 与 Bearer Token。鉴权读取账号当前启用状态、角色和配额。改密验证码有效期 10 分钟；成功改密在事务内撤销旧会话与验证码，前端回登录页。
 
@@ -236,6 +236,8 @@ Docker 入口、真实 Core 创建 Applio、Core→Gradio HTTP/SSE GPU 训练与
 - 正式服务已更新并验证：`target/i18n-release/production-verify.log` 为 29 次 HTTP 检查、Applio ready、UVR 可见、隐藏未接入入口、双语应答、2/2 账号启用、主库完整性 ok；`public-verify.log` 为 HTTPS 首页/健康 200、匿名账号 401。PUBLIC_BASE_URL 保持原 Funnel 地址，未改 `.env`、凭据或主库结构。
 
 ## 6. 已知限制与按需后续
+
+网盘基础体验新增多选与跨目录移动、站内删除确认、PDF 和同目录预览切换；接口、文件安全与 Windows Docker 兼容细节见 [网盘基础体验](DRIVE_EXPERIENCE.md)。搜索、回收站和 ZIP 未包含在此批次。
 
 1. 当前 Caddy/Core/Drive 全 Docker 入口已验证，后续变更通过容器构建和测试后更新，不再启动 Windows 原生调试进程。新增依赖应同时核对实际运行镜像，不能只在构建阶段可用。
 2. Core/Drive/ConvertX/IT-Tools/Applio 已完成本轮生产更新和入口检查。IT-Tools 早期 OOM 已由 4 GiB heap、6 GiB 容器的完整 vue-tsc 补齐，本轮完整 lint/typecheck 和生产构建也通过，不再列为未完成。
