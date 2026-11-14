@@ -11,7 +11,7 @@
 - 最长 7 天的免登录分享，分享绑定文件版本；原文件删除、重命名或同路径替换后，旧分享失效。
 - 放映室只允许房主与通过邀请加入的账号访问，HTTP、流媒体与 WebSocket 均校验身份和成员资格。
 - 媒体下载和音频处理先写项目内暂存目录，再经 Drive 统一提交、检查配额并分配文件名。
-- 工具箱源码改为格式转换、音频编辑、图片处理、数据工具：保留波形裁剪、双轨预听、Canvas 图片转换与前后对比；ConvertX 接 Word/PDF/Markdown、图片/音视频转换及压缩，IT-Tools 接 JSON、JWT 生成/验签、编码、时间戳和哈希等 19 个工具目录。首批格式和真实限制见各服务 README；扫描 OCR、PDF→Word 未开放。旧文档/数据接口在替代入口联合验收前保留。
+- 工具箱提供格式转换、音频编辑、图片处理、数据工具：保留波形裁剪、双轨预听、Canvas 图片转换与前后对比；ConvertX 接 Word/PDF/Markdown、图片/音视频转换及压缩，IT-Tools 接 JSON、JWT 生成/验签、编码、时间戳和哈希等 19 个工具目录。首批格式和真实限制见各服务 README；扫描 OCR、PDF→Word 未开放。旧自写文档、数据界面及 Core 文档转换接口已移除。
 - 侧栏 Applio 直接进入原生应用；空闲时自动请求启动，被占用时等候。模型共享收在折叠入口，复用原版下载器并记录来源哈希，用户可显式公开或撤回；训练、上传及来源未知的模型保持私有。旧轻量工作台及自动测试音频已移除，通用裁剪、混音仍在工具箱。
 
 门户使用项目内 Google Sans、Google Sans Code 与 Noto Sans SC 字体子集，运行时无需在线字体服务。功能页按需加载，构建生成 Brotli/Gzip 静态资源；哈希资源与字体使用长期缓存，HTML 每次验证更新。管理页每项服务使用一个状态按钮，容器启停与内置功能开关按实际运行方式处理；手机使用折叠菜单。邀请与验证码邮件复用同一套蓝白模板，文案直接说明账号、初始密码及登录入口；邮件使用客户端可用字体及系统后备字体。
@@ -22,7 +22,7 @@
 
 ## 开发与运行
 
-构建、测试及运行环境均由 Docker 提供。Rust/Cargo 固定 **1.99.1**（2026-10-15，`rust-toolchain.toml`），门户 Node 为 **26.13.1**；IT-Tools 保留 Node 24 / pnpm 12.6.0，ConvertX 使用 Bun 1.4.4 和上游锁文件。Core 镜像包含 FFmpeg、yt-dlp 2026.10.26、Node、Python 与文档依赖，yt-dlp 由校验官方 SHA-256 的 wheel 安装到独立 venv。宿主机只用 PowerShell 管理 Docker，已有 Tailscale 映射继续作为入口。
+构建、测试及运行环境均由 Docker 提供。Rust/Cargo 固定 **1.99.1**（2026-10-15，`rust-toolchain.toml`），门户 Node 为 **26.13.1**；IT-Tools 保留 Node 24 / pnpm 12.6.0，ConvertX 使用 Bun 1.4.4 和上游锁文件。Core 镜像包含 FFmpeg、yt-dlp 2026.10.26、Node 与 Python；文档转换依赖由 ConvertX 提供。yt-dlp 由校验官方 SHA-256 的 wheel 安装到独立 venv，构建镜像源参数为 `YTDLP_PIP_INDEX_URL`。宿主机只用 PowerShell 管理 Docker，已有 Tailscale 映射继续作为入口。
 
 ```powershell
 Set-Location F:\open-service
@@ -43,7 +43,7 @@ Set-Location F:\open-service
 
 顶层 Compose 定义 Caddy、Core、Drive、ConvertX、IT-Tools；Applio 由 Core 按当前用户创建，新实例已与其余五个正式服务使用同一 `open-service` 项目标签。顶层 `core-managed` profile 只作受管声明，误用会直接退出并提示从门户启动，不代替用户工作区调度。数据库与用户文件挂载到项目目录；不要同时运行旧原生进程与容器操作同一数据库。`-PublicBaseUrl` 仅传入 Compose 进程环境，未写入实际 `.env`，后续启动应继续带正确地址。
 
-工具入口 `/toolbox/convert/`、`/toolbox/data/` 经 Core 统一鉴权，不单独发布子服务端口。ConvertX 文件与命令运行目录仅在自身项目挂载内，结果由 Core 流式拉取后提交 Drive；图片、音视频和中文文档的真实下载/保存哈希、重名、配额及停用开关已验证。IT-Tools 为只读非 root 静态容器，输入和密钥在浏览器内存中处理；退出/换号清空、切页保留和本地字体均经真实门户验证。旧 Core 文档转换依赖暂保留。
+工具入口 `/toolbox/convert/`、`/toolbox/data/` 经 Core 统一鉴权，不单独发布子服务端口。ConvertX 文件与命令运行目录仅在自身项目挂载内，结果由 Core 流式拉取后提交 Drive；图片、音视频和中文文档的真实下载/保存哈希、重名、配额及停用开关已验证。IT-Tools 为只读非 root 静态容器，输入和密钥在浏览器内存中处理；退出/换号清空、切页保留和本地字体均经真实门户验证。Core 不安装旧 Python 文档 SDK，中文文档验收依赖仅安装在测试镜像的专用环境中。
 
 常用管理入口：
 
@@ -56,6 +56,8 @@ Set-Location F:\open-service
 ```
 
 `build-web` 通过 Docker 的前端阶段导出静态文件；运行门户使用 Core 镜像内的前端，更新需重新构建并启动 Core。Applio 完整源码位于 `services/applio/upstream`；首次/依赖变化用完整 Dockerfile，已有本项目镜像且只改源码/字体可用 `Dockerfile.adapt`，它会拒绝不一致的依赖清单。ConvertX/IT-Tools 完整源码位于 `services/toolbox/*/upstream`，都从本地代码构建自有镜像。
+
+普通部署统一使用根 `docker-compose.yml`。旧 MeTube、SyncTV、Stirling-PDF 子目录模板已移除；媒体下载和一起看由 Core 提供，工具箱运行本地适配的 ConvertX 与 IT-Tools。
 
 ## 文档与检查
 

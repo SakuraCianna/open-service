@@ -101,7 +101,7 @@ IT-Tools 是只读、非 root `101:101` Nginx 静态容器，唯一可写 `/tmp`
 
 JSON 的高级选项与 Schema 默认收起，输入区在手机首屏可见；真实门户 390px、iframe 314px 下无横向溢出，约 218px 输入高度可直接使用。真实浏览器已验证 JSON 切 tab 保留输入、退出卸载和换账号清空；门户、ConvertX、IT-Tools 共 9 个本地字体 face 均加载，276 个请求无公网依赖或脚本错误。
 
-旧 DocumentTools、DataTools 和 Core Python 六向转换接口暂保留，后续删除另列依赖/文件清单；旧接口的 32 MiB 输入等限制仅适用于旧实现。真实联合分别通过非文档 221、中文文档 133、最终 IT-Tools 代理 20 项 HTTP 检查；覆盖实际 Core→worker→Drive 哈希、同名 `(1)`、两用户并发/归属、伪造身份、Origin、网盘停用及配额。基线 IT-Tools 83 项单测和完整类型检查已通过；最终 JSON 布局的 SFC/生产构建和手机回归通过，最后完整类型复核进度见交接文档。扫描 OCR、PDF→Word 未开放。
+旧 DocumentTools、DataTools、Core Python 六向转换接口和旧 Python 转换依赖已移除；文档和数据工具由 ConvertX、IT-Tools 承担。历史真实联合分别通过非文档 221、中文文档 133、最终 IT-Tools 代理 20 项 HTTP 检查，历史产物保留情况见交接文档。真实验收客户端的 DOCX/PDF 检查依赖只装入 Docker 测试工具镜像，不进入 Core 运行镜像。扫描 OCR、PDF→Word 未开放。
 
 门户的 Google Sans、Google Sans Code 与 Noto Sans SC 以项目内 OFL 字体子集按 unicode-range 加载，不请求在线字体服务；字体验证检查真实加载的 FontFace。桌面保留侧栏，窄屏改为折叠菜单。管理员服务卡依据 `runtime_kind`、`container_exists` 和真实 `running` 展示一个启停状态按钮：container 调用真实启停接口，builtin/native 切换服务可用状态；只有运行中的容器提供次级重启，普通好友不提供管理员操作。未知资源值显示 `—`。
 
@@ -163,9 +163,10 @@ Applio 静态显示使用 Gradio 6.20.0 的 I18nData 和固定哈希资源小补
 | `gateway/core/src/main.rs` | 启动、账号、管理、代理、监控 WS |
 | `gateway/core/src/storage.rs` | 项目边界、运行时命令与 Drive 提交 |
 | `gateway/core/src/features.rs` | 放映室、下载、工具箱、原生 Applio 状态 |
-| `gateway/core/src/audio_preview.rs`、`document_tools.rs` | 波形生成、文档能力检查、暂存与统一提交 |
+| `gateway/core/src/audio_preview.rs` | 音频波形生成与个人音频预览 |
+| `gateway/core/src/initial_password.rs` | 初始密码识别、首次改密和会话更新 |
 | `gateway/core/src/toolbox_proxy.rs`、`toolbox_conversion.rs` | 工具子路径鉴权代理、可信身份、转换结果保存到 Drive |
-| `tools/document_convert.py`、`requirements-documents.txt` | DOCX/PDF/Markdown 基本结构转换与固定依赖 |
+| `tools/requirements-test-fixtures.txt`、`test_toolbox_integration.py` | 测试专用 DOCX/PDF 生成校验与真实工具联合检查 |
 | `gateway/core/templates/*`、`tools/preview-emails.mjs` | 生产邮件模板与不发送邮件的截图预览 |
 | `gateway/core/src/applio.rs`、`model_library.rs` | 独占容器调度、模型下载与公开 |
 | `services/applio/bootstrap.py` | 个人工作区绑定、下载来源与解压边界 |
@@ -173,7 +174,7 @@ Applio 静态显示使用 Gradio 6.20.0 的 I18nData 和固定哈希资源小补
 | `shared/i18n.rs`、`shared/i18n/messages.json` | Core/Drive 请求语言范围与双语消息契约 |
 | `services/drive/src/main.rs` | 文件、上传、配额、分享与内部提交 |
 | `gateway/web/src/App.tsx`、`components/*` | 门户、网盘及各功能界面 |
-| `gateway/web/src/components/toolbox/*` | 音频、图片、第三方嵌入入口；旧文档/数据面板保留待替代验收 |
+| `gateway/web/src/components/toolbox/*` | 音频、图片及第三方嵌入入口 |
 | `services/toolbox/{convertx,it-tools}/upstream`、各自 Dockerfile | 本地可编辑上游源码、适配与自建镜像 |
 | `gateway/web/src/fonts.css`、`gateway/web/public/fonts` | 本地 Google Sans / Noto Sans SC 子集及许可 |
 | `gateway/web/src/i18n`、各应用本地 i18n 模块 | 语言偏好同步、静态词条及状态重译 |

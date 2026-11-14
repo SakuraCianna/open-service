@@ -4,6 +4,7 @@ export interface SessionUser {
   storage_dir: string;
   role: 'admin' | 'user';
   quota_gb: number;
+  must_change_password?: boolean;
 }
 
 export interface GpuMetrics {

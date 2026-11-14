@@ -10,7 +10,7 @@ target
 **/data
 storage
 services/toolbox/it-tools/runtime
-tools/.venv-docs
+tools/.venv-*
 tools/yt-dlp
 # Upstream source assets may legitimately use these directory names.
 !services/applio/upstream/**/data

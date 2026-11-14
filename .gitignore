@@ -20,7 +20,7 @@ storage/active_applio_user.txt
 storage/jobs_tmp/
 storage/runtime/
 tools/yt-dlp/
-tools/.venv-docs/
+tools/.venv-*/
 __pycache__/
 *.py[cod]
 *.log

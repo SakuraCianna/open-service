@@ -2,6 +2,8 @@
 
 更新日期：2026-11-14。本文区分已实现代码、已验证运行态与仍需实机联调的内容；不以旧提交行号或最初架构设想代替当前实现。
 
+本日最新部署：网盘基础体验、首次改密弹窗及旧工具清理已更新现有 Core/Drive。当前镜像分别为 `c184bd23d71e…`、`6e534fa59a69…`；公网及数据保持检查通过，3 个账号均启用。Caddy、ConvertX、IT-Tools 保持原容器，Applio 镜像保留。详情见 [首次改密与清理记录](FIRST_LOGIN_AND_CLEANUP.md)；下文更早的部署 ID 和测试数字保留为历史记录。
+
 证据保留说明：用户随后清空了 `target`，下文此前运行的日志、截图及清理清单路径仅作为历史记录，当前不再提供这些产物。提交前从 Git 暂存树重新构建 Docker 环境并执行的检查，另见 [发布验证记录](PUBLISH_VALIDATION.md)；历史 GPU、部署和联合测试不据此声称本轮重跑。
 
 ## 1. 项目约束与当前方向
@@ -54,8 +56,7 @@ F:\open-service\
 ├── docker-compose.yml                  # Caddy / Core / Drive / ConvertX / IT-Tools；Applio 按需
 ├── manage.ps1                          # 启停、构建、Funnel、Applio 更新
 ├── tools/install-yt-dlp.ps1             # 官方下载与 SHA-256 核验
-├── tools/document_convert.py           # DOCX/PDF/Markdown 基本结构转换
-├── tools/requirements-documents.txt     # 文档转换 Python 依赖
+├── tools/requirements-test-fixtures.txt # 仅用于 Docker 测试的 DOCX/PDF 校验依赖
 ├── tools/fetch-fonts.ps1                # 官方 OFL 字体子集及许可
 ├── tools/preview-emails.mjs             # 同源邮件预览，不发送邮件
 ├── gateway/
@@ -71,14 +72,15 @@ F:\open-service\
 │   │   ├── toolbox_proxy.rs             # 工具子路径、门户鉴权及可信身份转发
 │   │   ├── toolbox_conversion.rs        # 转换结果流式暂存并提交 Drive
 │   │   ├── media_proxy.rs               # 媒体下载出网处理
-│   │   ├── audio_preview.rs / document_tools.rs
+│   │   ├── audio_preview.rs             # 音频预览
+│   │   ├── initial_password.rs          # 首次改密与当前会话保留
 │   │   ├── mail.rs / monitor.rs
 │   ├── core/templates/                 # 邀请与验证码 HTML 邮件
 │   ├── data/core.db
 │   └── web/src/
 │       ├── App.tsx                     # 门户、网盘、上传、管理
 │       ├── components/                 # 登录、分享、放映室、下载、工具箱、Applio
-│       │   └── toolbox/                # Audio / Image / 嵌入工具；旧面板保留待联合验收
+│       │   └── toolbox/                # Audio / Image / 嵌入工具
 │       ├── fonts.css                   # Google Sans / Code / Noto 本地子集声明
 │       └── utils/                      # 流式 SHA-256、复制兜底、预览硬上限
 ├── services/
@@ -110,6 +112,8 @@ F:\open-service\
 ### 4.1 账号与权限
 
 邮箱为唯一账号。管理员首次初始化来自环境配置，好友由管理界面邀请，初始密码固定为 `123456` 并尝试 SMTP 通知；默认配额 50 GB，管理员可设 1–700 GB。
+
+仍使用初始密码的好友登录或刷新后先进入首次改密弹窗，设置后保留当前 Cookie、撤销其他会话；使用当前登录即可完成，无需 SMTP 验证码。不增加数据库字段，也不重置已改密码的账号。接口、旧工具清理及本轮验证见 [首次改密与清理记录](FIRST_LOGIN_AND_CLEANUP.md)。
 
 密码使用 Argon2；会话为随机 Token，数据库保存 SHA-256，支持 HttpOnly Cookie 与 Bearer Token。鉴权读取账号当前启用状态、角色和配额。改密验证码有效期 10 分钟；成功改密在事务内撤销旧会话与验证码，前端回登录页。
 
@@ -173,7 +177,7 @@ ConvertX 独立 42 项测试、11 项浏览器检查通过，点号用户目录�
 - 最终 IT-Tools 20 项 Core HTTP 通过：健康、鉴权、深链、缺失资源 404、gzip 原文与 Range 206。证据为同根 `client-output/it-final/integration-report.json`。
 - 真实门户 Chromium 8 组通过：UI 登录默认转换、PNG→WebP→保存网盘、JSON 切页保留、三应用 9 个本地字体 face、390px 门户/314px iframe 无溢出、退出卸载及换号任务/JSON 隔离；276 请求，公网请求和脚本错误均为 0。证据为同根 `browser-output/toolbox-browser/report.json`。最终 JSON 手机 3 组报告为 `browser-output/toolbox-mobile-final/report.json`，输入首屏可见约 218px。
 
-旧 `DocumentTools`、`DataTools` 及 Core Python 文档接口保留至替代入口联合验收，旧界面的六向转换、32 MiB 输入等限制仅适用于旧接口。此前的分包挂起与响应体超时回归保留，不能套作新子应用联合验证。Chromium 镜像使用 `C.UTF-8` 保留中文下载名。复杂文档和更多设备仍需实际联调；`yt-dlp --version` 不能代表所有网站已通过下载测试。
+旧 `DocumentTools`、`DataTools`、Core Python 文档接口及转换脚本已移除；Core 不再安装旧文档虚拟环境。真实工具验收所需 DOCX/PDF 检查库仅保留在 Docker 测试工具 SDK。此前的分包挂起与响应体超时回归保留，不能套作新子应用联合验证。Chromium 镜像使用 `C.UTF-8` 保留中文下载名。复杂文档和更多设备仍需实际联调；`yt-dlp --version` 不能代表所有网站已通过下载测试。
 
 ### 4.5 Applio 与模型范围
 

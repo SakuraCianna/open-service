@@ -57,6 +57,7 @@ import { LanguageSwitch } from './components/LanguageSwitch';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { DriveMoveDialog, DriveOperationResults } from './components/DriveMoveDialog';
 import { DrivePreview, isPreviewable } from './components/DrivePreview';
+import { FirstPasswordDialog } from './components/FirstPasswordDialog';
 
 const PublicShareView = lazy(() => import('./components/PublicShareView').then((module) => ({ default: module.PublicShareView })));
 const WatchPartyView = lazy(() => import('./components/WatchPartyView').then((module) => ({ default: module.WatchPartyView })));
@@ -322,7 +323,7 @@ const PortalApp: React.FC<{ location: ReturnType<typeof readLocation> }> = ({ lo
   }, []);
 
   useEffect(() => {
-    if (!user) return;
+    if (!user || user.must_change_password) return;
     const generation = accountGenerationRef.current;
     const controller = registerRequest();
     let ws: WebSocket | null = null;
@@ -421,7 +422,7 @@ const PortalApp: React.FC<{ location: ReturnType<typeof readLocation> }> = ({ lo
   };
 
   useEffect(() => {
-    if (!user) return;
+    if (!user || user.must_change_password) return;
     setDriveData(null);
     loadDriveFiles(driveScope, currentPath);
     loadShares();
@@ -1006,6 +1007,17 @@ const PortalApp: React.FC<{ location: ReturnType<typeof readLocation> }> = ({ lo
 
   if (!user) {
     return <AuthView onLoginSuccess={setSessionUser} initialNotice={loginNotice} />;
+  }
+
+  if (user.must_change_password) {
+    const generation = accountGenerationRef.current;
+    return <FirstPasswordDialog key={`${user.id}:${generation}`} user={user} onComplete={(profile) => {
+      if (generation !== accountGenerationRef.current || accountRef.current?.id !== profile.id) return;
+      accountRef.current = profile;
+      setUser(profile);
+    }} onLogout={() => {
+      if (generation === accountGenerationRef.current) clearAccount();
+    }} />;
   }
 
   const breadcrumbs = currentPath ? currentPath.split('/').filter(Boolean) : [];

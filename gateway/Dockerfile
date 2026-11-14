@@ -45,8 +45,7 @@ COPY --from=docker-cli /usr/local/bin/docker /usr/local/bin/docker
 COPY --from=docker-cli /usr/local/libexec/docker/cli-plugins/docker-buildx /usr/local/libexec/docker/cli-plugins/docker-buildx
 COPY --from=web-builder /usr/local/bin/node /usr/local/bin/node
 WORKDIR /app
-COPY tools/requirements-documents.txt /app/tools/requirements-documents.txt
-ARG DOCUMENTS_PIP_INDEX_URL=https://mirrors.ustc.edu.cn/pypi/simple
+ARG YTDLP_PIP_INDEX_URL=https://mirrors.ustc.edu.cn/pypi/simple
 ARG YTDLP_WHEEL_URL=https://mirrors.ustc.edu.cn/pypi/packages/7f/3d/16ea7d5638cf585991f2c5705e8083688dde633d32d0871f2404e0f4d827/yt_dlp-2026.10.26-py3-none-any.whl
 RUN --mount=type=cache,id=open-service-ytdlp-pip,target=/app/data/build-ytdlp-cache,sharing=locked \
     python3 -m venv --copies /app/tools/.venv-yt-dlp \
@@ -55,14 +54,9 @@ RUN --mount=type=cache,id=open-service-ytdlp-pip,target=/app/data/build-ytdlp-ca
     && printf '%s  %s\n' a05c5b5d8562f7e8a62f5334348b406af4930d56d3a65f8021d14af0e22339ae \
        /app/data/build-ytdlp-cache/yt_dlp-2026.10.26-py3-none-any.whl | sha256sum --check \
     && PIP_CACHE_DIR=/app/data/build-ytdlp-cache /app/tools/.venv-yt-dlp/bin/pip install \
-       --index-url "$DOCUMENTS_PIP_INDEX_URL" \
+       --index-url "$YTDLP_PIP_INDEX_URL" \
        '/app/data/build-ytdlp-cache/yt_dlp-2026.10.26-py3-none-any.whl[default]' \
     && ln -s /app/tools/.venv-yt-dlp/bin/yt-dlp /usr/local/bin/yt-dlp
-RUN --mount=type=cache,id=open-service-documents-pip,target=/app/data/build-pip-cache,sharing=locked \
-    python3 -m venv --copies /app/tools/.venv-docs \
-    && PIP_CACHE_DIR=/app/data/build-pip-cache /app/tools/.venv-docs/bin/pip install \
-       --index-url "$DOCUMENTS_PIP_INDEX_URL" -r /app/tools/requirements-documents.txt
-COPY tools/document_convert.py /app/tools/document_convert.py
 COPY --from=rust-builder /build/out/open-service-core /app/open-service-core
 COPY --from=web-builder /web/dist /app/gateway/web/dist
 COPY --from=web-builder /web/public/fonts /app/gateway/web/public/fonts

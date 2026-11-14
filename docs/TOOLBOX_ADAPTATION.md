@@ -77,7 +77,11 @@ Node 24 / pnpm 12.6.0 构建，Nginx 以非 root `101:101`、只读根运行，P
 
 非文档联合覆盖真实转换/Drive 下载哈希、中文同名 `(1)`、伪造身份、匿名 401、跨 Origin 403、两用户并发视频、Drive 停用 403，以及真实 1 GiB 配额预留后保存 413，临时提交目录清空。文档联合检查 DOCX→PDF、Markdown→DOCX 的真实下载、保存哈希及中文正文/表格。IT-Tools 最终代理包含健康/鉴权、深链、缺失文件 404、gzip 原文及 Range 206。
 
-早期独立浏览器的模拟保存契约与上述真实 Core→Drive 结果分别记录。旧自写 DocumentTools、DataTools 及依赖暂保留，删除另列文件清单；自建临时容器/网络结束后清理，磁盘文件和镜像保留供用户处理。
+早期独立浏览器的模拟保存契约与上述真实 Core→Drive 结果分别记录。旧自写 DocumentTools、DataTools、Core 文档接口及其转换器已移除；门户保留音频、图片工具和两个子应用入口。独立浏览器测试继续覆盖音频裁剪、混音、图片转换及下载；ConvertX、IT-Tools 的真实联合检查单独保留。
+
+中文文档联合验收客户端 `tools/test_toolbox_integration.py` 从 Docker 测试镜像运行，使用 `/workspace/tools/.venv-fixtures/bin/python -B /workspace/tools/test_toolbox_integration.py`。该环境仅安装 `requirements-test-fixtures.txt` 中的 python-docx 与 PyMuPDF，分别用于生成 DOCX 样本和检查转换后 PDF 的中文内容，生产 Core 不包含这些包。普通语言目录、Applio bootstrap 和 Drive 回归仍使用系统 `python3`。
+
+运行该客户端时，将独立测试栈的根目录挂载至 `/app`，使其访问隔离的 `gateway/data/core.db`、`storage` 和 `test-output`；`TOOLBOX_TEST_BASE_URL` 指向该栈的 Core 容器地址，并显式设置 `TOOLBOX_TEST_ISOLATED=1`、`TOOLBOX_TEST_RUN_ID` 和该栈的测试账号环境。客户端会修改测试账号及配额，因此这个挂载不能指向实际服务目录。默认用启动客户端的 `sys.executable` 处理文档样本；如从其他 Python 启动，可通过 `TOOLBOX_FIXTURE_PYTHON` 指向测试 SDK 的解释器。
 
 ## 候选取舍
 
