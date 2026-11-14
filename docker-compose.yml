@@ -25,6 +25,7 @@ services:
       dockerfile: gateway/Dockerfile
     container_name: open-service-core
     restart: unless-stopped
+    init: true
     env_file:
       - .env
     environment:

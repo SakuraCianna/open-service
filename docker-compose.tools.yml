@@ -2,6 +2,7 @@ name: open-service-tools
 
 x-tools: &tools
   image: open-service-tools:local
+  init: true
   build:
     context: .
     dockerfile: tools/docker/Dockerfile

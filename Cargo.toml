@@ -34,3 +34,4 @@ tokio-util = { version = "0.7", features = ["io"] }
 bytes = "1.7"
 http-body-util = "0.1"
 tokio-tungstenite = "0.24"
+libc = "0.2"
