@@ -58,6 +58,8 @@ import { DriveMoveDialog, DriveOperationResults } from './components/DriveMoveDi
 import { DrivePreview, isPreviewable } from './components/DrivePreview';
 import { DriveRowActions } from './components/DriveRowActions';
 import { FirstPasswordDialog } from './components/FirstPasswordDialog';
+import { TaskDock } from './components/TaskDock';
+import { useDownloadTasks } from './hooks/useDownloadTasks';
 
 const PublicShareView = lazy(() => import('./components/PublicShareView').then((module) => ({ default: module.PublicShareView })));
 const WatchPartyView = lazy(() => import('./components/WatchPartyView').then((module) => ({ default: module.WatchPartyView })));
@@ -237,6 +239,12 @@ const PortalApp: React.FC<{ location: ReturnType<typeof readLocation> }> = ({ lo
     if (toastTimeoutRef.current) clearTimeout(toastTimeoutRef.current);
     toastTimeoutRef.current = setTimeout(() => setToast(null), 4000);
   };
+  const downloadTasks = useDownloadTasks({
+    accountKey: user ? `${user.id}:${accountGenerationRef.current}` : null,
+    userEmail: user?.email,
+    enabled: !!user && !user.must_change_password && (user.role === 'admin' || monitor?.services.find(service => service.service_id === 'downloader')?.enabled !== false),
+    notify,
+  });
 
   const setSessionUser = (sessionUser: SessionUser | null) => {
     accountGenerationRef.current += 1;
@@ -606,9 +614,14 @@ const PortalApp: React.FC<{ location: ReturnType<typeof readLocation> }> = ({ lo
         throw new Error(apiMessage(compData) || msg("app.text_bd4e9e3e9c"));
       }
 
-      updateTask({ status: 'completed', progressPct: 100, speedBytesPerSec: 0 });
       const savedName = compData.filename || compData.rel_path?.split('/').pop() || file.name;
-      notify('ok', msg("app.text_783d4f2c20", { p0: savedName }));
+      const intermediate = targetDir.startsWith('.applio-imports/');
+      if (intermediate) setUploadQueue(previous => previous.filter(task => task.id !== taskId));
+      else {
+        updateTask({ status: 'completed', progressPct: 100, speedBytesPerSec: 0,
+          savedFilename: savedName, savedRelPath: compData.rel_path });
+        notify('ok', msg("app.text_783d4f2c20", { p0: savedName }));
+      }
       const view = driveViewRef.current;
       if (scope === view.scope && targetDir === view.path) loadDriveFiles(scope, targetDir);
       loadShares();
@@ -619,8 +632,8 @@ const PortalApp: React.FC<{ location: ReturnType<typeof readLocation> }> = ({ lo
         if (pausedTasksRef.current.has(taskId)) updateTask({ status: 'paused', speedBytesPerSec: 0 });
         return false;
       }
-      updateTask({ status: 'error', errorMsg: err.message, speedBytesPerSec: 0 });
-      notify('err', err.message);
+      if (targetDir.startsWith('.applio-imports/')) setUploadQueue(previous => previous.filter(task => task.id !== taskId));
+      else { updateTask({ status: 'error', errorMsg: err.message, speedBytesPerSec: 0 }); notify('err', err.message); }
       return false;
     } finally {
       if (uploadRequestsRef.current.get(taskId) === controller) uploadRequestsRef.current.delete(taskId);
@@ -1066,7 +1079,7 @@ const PortalApp: React.FC<{ location: ReturnType<typeof readLocation> }> = ({ lo
       {/* 通知提示 */}
       {toast && (
         <div
-          className={`fixed bottom-6 right-6 z-50 px-5 py-3.5 rounded-2xl shadow-md border text-xs font-medium flex items-center gap-2.5 transition ${
+          className={`fixed bottom-24 right-4 z-50 max-w-[calc(100vw-2rem)] px-5 py-3.5 rounded-2xl shadow-md border text-xs font-medium flex items-center gap-2.5 transition ${
             toast.type === 'ok'
               ? 'bg-[#041E49] text-[#D3E3FD] border-[#0B57D0]/30'
               : 'bg-[#B3261E] text-white border-[#B3261E]'
@@ -1680,7 +1693,7 @@ const PortalApp: React.FC<{ location: ReturnType<typeof readLocation> }> = ({ lo
             {activeTab === 'downloader' && (
               <DownloaderView
                 userEmail={user.email}
-                notify={notify}
+                controller={downloadTasks}
                 onWatchVideo={(path: string) => {
                   if (accountRef.current?.id !== user.id || accountGenerationRef.current !== sessionGeneration) return;
                   setPreselectedWatchVideo({ scope: 'personal', path });
@@ -2161,6 +2174,23 @@ const PortalApp: React.FC<{ location: ReturnType<typeof readLocation> }> = ({ lo
           </LazyPanel>
         </main>
       </div>
+
+      <TaskDock key={`${user.id}:${sessionGeneration}`} userEmail={user.email} uploads={uploadQueue} downloads={downloadTasks}
+        onPause={(id) => { pausedTasksRef.current.add(id); uploadRequestsRef.current.get(id)?.abort(); }}
+        onResume={(task) => { void startOrResumeUploadTask(task.file, task.scope, task.targetDir, task.id); }}
+        onClearUploads={() => setUploadQueue(previous => previous.filter(task => !['completed', 'error'].includes(task.status)))}
+        onOpenFolder={(scope, folder) => {
+          if (accountRef.current?.id !== user.id || accountGenerationRef.current !== sessionGeneration) return;
+          setDriveScope(scope); setCurrentPath(folder); navigateToTab('drive');
+        }}
+        onWatchVideo={(path) => {
+          if (accountRef.current?.id !== user.id || accountGenerationRef.current !== sessionGeneration) return;
+          setPreselectedWatchVideo({ scope: 'personal', path }); navigateToTab('watch');
+        }}
+        onUseUVR={(path) => {
+          if (accountRef.current?.id !== user.id || accountGenerationRef.current !== sessionGeneration) return;
+          setPendingUVRAudio({ ownerEmail: user.email, path, requestId: crypto.randomUUID() }); navigateToTab('applio');
+        }} />
 
       {confirmation && <ConfirmDialog
         key={driveContextKey + confirmation.kind}

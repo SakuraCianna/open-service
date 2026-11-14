@@ -37,7 +37,7 @@ Set-Location F:\open-service
 tailscale funnel status
 ```
 
-`up` 检查项目路径、准备工具数据目录和网络，再执行默认服务的 `up -d --build`。`down` 停止 Applio 和 Compose 栈，保留数据，但中断运行任务。
+`up` 检查项目路径、准备工具数据目录和网络，再执行默认服务的 `up -d --build`。`down` 先核对 Core 的非终态下载、工坊启动请求和 Applio 活动任务，空闲才停止 Applio 与 Compose 栈，保留数据。忙闲未知同样拒绝；只有显式 `-Force` 才跳过该保护并中止任务。`up` 可能重建容器，仍需先安排更新窗口。
 
 `-PublicBaseUrl` 只对该次 Compose 进程设置 `PUBLIC_BASE_URL`，随后恢复，不改 `.env`。不传时读取现有进程环境和项目 `.env`，均未定义则回退到 `http://localhost:21021`。Funnel 地址不会自动同步到邮件链接，重建 Core 仍应传正确地址。Compose 显式设置 Core `3000`、Drive `3001`，以此为最终容器端口。
 
@@ -96,9 +96,9 @@ Core 从自身 `/app/storage` 的 bind source 推导项目位置，保留 Engine
 
 bootstrap 将业务目录、配置与缓存指向当前工作区，拒绝用户链接；只清理已知的 `audios/audio-others/.gitkeep` 零字节普通占位。Compose 标签用于 Docker Desktop 归组，不代表 Applio 在 Core 进程中运行。
 
-Applio 页面在空闲时自动请求启动一次，他人占用时等待，主动释放后不被轮询拉起。Core 每 30 秒检查独占服务，默认闲置 30 分钟回收；有训练/推理或忙闲未知则保留。超时由服务记录及 `GPU_EXCLUSIVE_IDLE_TIMEOUT_MINUTES` 初始化，文件不随回收删除。
+Applio 页面先展示模型库和文件准备，不自动申请工坊。用户显式启动后才进入原生应用；他人占用时仍可管理自己的模型及导入文件。Core 每 30 秒检查独占服务，默认闲置 30 分钟回收；有训练/推理或忙闲未知则保留。超时由服务记录及 `GPU_EXCLUSIVE_IDLE_TIMEOUT_MINUTES` 初始化，文件不随回收删除。
 
-`update-applio` 完整构建成功后直接停止、移除当前工坊，等待下次门户启动。它和 `down` **没有自动忙闲保护**，训练、推理期间不要执行。
+`update-applio` 在构建前检查忙闲，先构建独立候选，构建后再次确认空闲才切标签、停止并移除旧工坊；随后由门户显式启动。若期间出现新任务，保留原运行实例。保护读取 Core 内部 `/internal/runtime/busy`，老 Core 缺少该接口或探针失败时拒绝操作；先更新 Core，确需中止时才使用 `-Force`。这些检查是启停前的状态核对，不是暂停接收新任务的维护模式。
 
 ## 模型、字体与持久数据
 
@@ -128,7 +128,7 @@ RVC 公共池与来源元数据应一起迁移，bootstrap 只读复用。缺资
 
 本地字体在 `gateway/web/public/fonts`、`gateway/web/src/fonts.css`，随应用镜像复制，无在线字体依赖。修改后重建对应镜像并保留许可。邮件依赖收件客户端字体及后备，不能保证与浏览器预览一致。
 
-开发数据库不强制先备份，但更新不清库。备份、迁移另行安排；脚本没有 `backup`、`restore` 子命令，运行中仅复制 `.db` 不等于完整备份。清测试产物不得连带删除持久数据。
+开发数据库不强制备份，更新不清库。需要在线快照时手动运行 `.\manage.ps1 backup`：使用现有 Core 镜像中的 Python SQLite `Connection.backup`，只读挂载 Core/Drive 数据目录，将两份数据库、大小及 SHA-256 清单写入 `storage/backups/<UTC时间-随机值>/`。WAL 数据库需要可读的 `-wal`、`-shm` 协作文件；停服后缺少它们时命令会提示先启动 Core/Drive，不尝试离线复制或忽略 WAL。每次新建目录，两份快照分别一致，不承诺跨数据库事务同步；失败不会发布完整备份目录。该目录排除 Git，不复制 `.env`，无自动备份、过期删除或 `restore` 命令；不要把运行中的 `.db` 单文件复制当作备份。清测试产物不得连带删除持久数据。
 
 ## 更新顺序与恢复边界
 

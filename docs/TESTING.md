@@ -19,12 +19,12 @@
 
 | 套件 | 内容 | 最近一次完整验证基线 |
 | --- | --- | --- |
-| `test-web` | 工具函数、邀请解析、重连退避、双语词条及实际 Chromium 门户交互 | 84 项 |
-| `test-rust` | Core 与 Drive 的内存数据库、路由、路径、权限、配额及进程控制回归 | Core 115 + Drive 43 项 |
-| `test-python` | 共享消息目录和 Applio bootstrap 边界 | 2 + 55 项 |
+| `test-web` | 工具函数、邀请解析、重连退避、双语词条及实际 Chromium 门户交互 | 95 项；首次整套 93 过，补齐两处 fixture 后定向 3 项全过 |
+| `test-rust` | Core 与 Drive 的内存数据库、路由、路径、权限、配额及进程控制回归 | Core 117 + Drive 43 项 |
+| `test-python` | 共享消息目录、Applio bootstrap 边界、SQLite 备份 helper | 2 + 55 + 6 项；bootstrap 补齐 fixture 后完整复跑 |
 | `test-drive` | 真正启动隔离 Core/Drive，验证上传、移动、分享、预览与文件字节 | 独立 HTTP 流程，不计入上面单元测试数 |
 
-以上数字来自 2026-11-15 文档整理前的完整验收，是基线，不代替每次修改后实际执行的输出。新增测试后以运行结果为准。
+以上来自 2026-11-15 本批执行记录，不代替后续修改后的实际输出。首次 web 的两个失败分别是新语言空间未登记、工具箱缺少全局任务 GET fixture；bootstrap 失败为抽取函数的 fixture 未载入真实辅助函数。修复均保留原断言，未跳过检查。
 
 ## 门户测试分工
 
@@ -38,7 +38,8 @@
 | `drive-experience-browser` | 多选、移动、站内确认、预览及行操作菜单 |
 | `interface-flow-browser` | 房间控制、字幕 TextTrack、断线状态、下载结果联动 |
 | `downloader-progress-browser` | 真实浏览器中的进度展示、未知总量、取消竞态和账号切换 |
-| `applio-picker-browser` | 网盘浏览、电脑 File/目录输入、类型预检、原生确认和过期请求 |
+| `task-dock-browser` | 跨页面共用轮询、一次完成提醒、实际结果路径、暂停/继续/取消、临时上传和换号隔离 |
+| `applio-picker-browser` | 网盘浏览、电脑 File/目录输入、类型预检、原生确认、离线导入、显式启动和过期请求 |
 | `select-browser` | 自绘菜单、键盘/焦点、禁用态、定位及 MP3 请求参数 |
 | `toolbox-browser`、`toolbox-loading` | 实际音频/Canvas 导出、懒加载、超时重试、iframe 保留和单层滚动 |
 
@@ -53,6 +54,8 @@
 `test_watch_resilience.py` 与 `test_download_progress.py` 包含本地媒体来源、实际下载/转码及进程取消。它们要求 Linux 容器 **`--network none --cap-add NET_ADMIN`**，在该容器的 loopback 上设置专用地址，以保持生产公网 IP 过滤逻辑；不能直接拿普通带默认路由的工具容器冒充验收。下载取消测试使用 `--init` 回收子进程，检查进程组终止、暂存清理和最终文件；不访问真实视频站。
 
 下载进度专项要求真实 yt-dlp，应使用含它的发布运行时，常规工具镜像没有安装 yt-dlp。watch 的网页提取分支仅在 `WATCH_TEST_REQUIRE_YTDLP=1` 时执行。两份脚本目前即使设置 `WATCH_TEST_BIN_DIR=/app` 仍需要 `CARGO_TARGET_DIR` 环境变量；Applio import 脚本没有这个默认表达式限制。
+
+本批最终 Core 候选镜像的下载专项完成 182 次 HTTP 检查、142 次进度采样和 4 个真实任务取消，检查进程组回收、暂存清空及原始音轨哈希。新增的内部忙闲接口在空闲、两个运行任务加一个排队任务、排队取消及最终清空时，分别返回 0、3、2、0；它不返回账号或任务详情。
 
 发布镜像中二进制以 `/app` 为项目根；测试数据、脚本与输出也必须位于该根的测试子目录内。把数据放到另一个根后被拒是正确的路径保护，不应放宽业务边界来让 fixture 通过。
 
@@ -84,6 +87,10 @@ GPU 工作流修改后再运行对应实际验收：确认 CUDA、输出时长/�
 涉及不同引擎时检查真正的文件内容、下载/保存哈希、两账号隔离和手机输入，不只检查扩展名或按钮。
 
 ## 诊断与维护
+
+`tools/test_manage.ps1` 在官方 PowerShell Docker 环境中，用隔离项目和 Docker 命令替身执行真实 `manage.ps1`，本批 45 项断言覆盖空闲/忙碌/未知、`-Force`、构建前后复查、失败保留旧工坊、候选标签清理、路径链接拒绝及备份挂载；它不停止正式服务。Core 的忙闲计数另有真实 Rust 测试，`/internal/runtime/busy` 只返回活动下载数和工坊启动布尔值。
+
+`tools/test_backup_databases.py` 的 6 项测试检查 SQLite 快照、每次独立目录、失败撤回、路径/旁文件链接、停机 WAL 错误提示及 DELETE 模式。另用实际只读 Docker bind 验证活动 WAL、缺协作文件的停机 WAL 和 DELETE 三种场景，核对源数据库/WAL 哈希没有变化。所有数据库为合成数据；没有执行正式 `manage.ps1 backup`，也没有验证自动恢复或跨库事务一致性。
 
 保留的性能测量 `gateway/web/tests/measure-performance.mjs` 可输出 LCP/CLS/TTFB/节流场景；公网下载测量 `measure-public-download.mjs` 使用 `target` 下的私有 URL 配置，支持 HTTP/1.1/2 对比，正文不落入网盘。它们是手动诊断，不属于默认回归；在 Docker 中提供 `CHROME_PATH`，不要调用宿主浏览器或把配置中的分享地址写入报告。
 

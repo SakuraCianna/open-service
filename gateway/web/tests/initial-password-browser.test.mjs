@@ -89,7 +89,7 @@ test('initial-password dialog blocks the portal, preserves the current session a
         complete(); return;
       }
       if (url.pathname === '/api/monitor/snapshot') return json(monitor);
-      if (url.pathname === '/api/drive/shares' || url.pathname === '/api/admin/users') return json([]);
+      if (url.pathname === '/api/drive/shares' || url.pathname === '/api/admin/users' || url.pathname === '/api/downloader/tasks') return json([]);
       if (url.pathname === '/api/drive/files') return json({ scope: url.searchParams.get('scope'), current_path: url.searchParams.get('path') || '', used_bytes: 0, quota_bytes: 50 * 1024 ** 3, items: [{ name: `welcome-${user.storage_dir}.txt`, rel_path: `welcome-${user.storage_dir}.txt`, size: 1, is_dir: false, modified_at: 1 }] });
       if (url.pathname.startsWith('/api/')) { state.unexpected.push(url.pathname); return json({ error: 'Unexpected isolated endpoint' }, 404); }
       if (url.pathname === '/favicon.ico') { response.writeHead(204); response.end(); return; }
@@ -169,7 +169,7 @@ test('initial-password dialog blocks the portal, preserves the current session a
       await evaluate(`document.querySelector('${dialog} button').focus()`); await key('Tab', 8);
       assert.equal(await evaluate(`document.activeElement.type`), 'submit');
       await key('Tab'); assert.equal(await evaluate(`document.activeElement===document.querySelector('${dialog} button')`), true);
-      assert.equal(state.requests.some((request) => request.path.startsWith('/api/drive/') || request.path.startsWith('/api/monitor/')), false);
+      assert.equal(state.requests.some((request) => request.path.startsWith('/api/drive/') || request.path.startsWith('/api/monitor/') || request.path.startsWith('/api/downloader/')), false);
       await reload(); await waitFor(`document.querySelector('${dialog}')!==null`);
       assert.equal(await evaluate(`document.querySelector('${newInput}').value`), '');
       assert.equal(state.requests.filter((request) => request.path === '/api/auth/login').length, 1);

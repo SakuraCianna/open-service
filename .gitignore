@@ -19,6 +19,7 @@ storage/active_applio_user.txt
 *.tsbuildinfo
 storage/jobs_tmp/
 storage/runtime/
+storage/backups/
 tools/yt-dlp/
 tools/.venv-*/
 __pycache__/

@@ -467,6 +467,8 @@ class WorkspaceBoundaryTests(unittest.TestCase):
         self.assertEqual(converter.convert_audio_batch.call_count, 2)
 
     def test_managed_stop_is_cooperative_and_the_next_batch_can_run(self):
+        from rvc.lib.audio_inputs import batch_audio_outputs
+
         process = mock.Mock()
         kill = mock.Mock()
         gradio = types.SimpleNamespace(Info=mock.Mock())
@@ -480,6 +482,7 @@ class WorkspaceBoundaryTests(unittest.TestCase):
         batch = source_functions("rvc/infer/infer.py", ("convert_audio_batch",),
                                  {"workspace_paths": paths.workspace_paths, "managed": paths.managed,
                                   "checked_path": paths.checked_path, "BATCH_CANCEL": paths.BATCH_CANCEL,
+                                  "batch_audio_outputs": batch_audio_outputs,
                                   "os": os, "time": time, "_toast": mock.Mock(), "now_dir": str(self.app)},
                                  class_name="VoiceConverter")
         calls = []

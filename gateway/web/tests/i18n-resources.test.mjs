@@ -10,7 +10,7 @@ const variables = (text) => [...text.matchAll(/{{\s*([^} ]+)\s*}}/g)].map((match
 test('every portal namespace has both languages and matching interpolation parameters', () => {
   assert.deepEqual(Object.keys(zh).sort(), [
     'app', 'applio', 'audiotools', 'auth', 'clipboard', 'common', 'downloader',
-    'embeddedtool', 'imagetools', 'lazypanel', 'publicshare', 'toolbox', 'watchparty',
+    'embeddedtool', 'imagetools', 'lazypanel', 'publicshare', 'taskDock', 'toolbox', 'watchparty',
   ].sort(), 'The catalog must cover the active portal features');
   assert.deepEqual(Object.keys(en).sort(), Object.keys(zh).sort());
   for (const [namespace, entries] of Object.entries(zh)) {

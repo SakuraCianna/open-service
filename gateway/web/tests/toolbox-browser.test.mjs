@@ -155,6 +155,7 @@ export async function runToolboxBrowser({ onProgress } = {}) {
       try {
         if (url.pathname === '/api/auth/me') value = user;
         else if (url.pathname === '/api/services' || url.pathname === '/api/drive/shares') value = [];
+        else if (url.pathname === '/api/downloader/tasks' && request.method === 'GET') value = [];
         else if (url.pathname === '/api/toolbox/apps') value = { convert: { available: true }, data: { available: true } };
         else if (url.pathname === '/api/monitor/snapshot') value = { timestamp: 1794528000, system: { cpu_brand: 'Isolated fixture', cpu_cores: 8, cpu_usage_pct: 5, mem_used_bytes: 1, mem_total_bytes: 32*1024**3, disk_used_bytes: 1, disk_total_bytes: 700*1024**3, gpu: { available: false, name: '', utilization_pct: 0, vram_used_mib: 0, vram_total_mib: 8192, temperature_c: 0, power_draw_w: 0 } }, services: [], active_tasks: [] };
         else if (url.pathname === '/api/drive/files') {

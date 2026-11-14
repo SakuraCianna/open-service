@@ -47,6 +47,7 @@ Core 的主要模块：
 - `applio.rs`、`applio_import.rs`、`model_library.rs`：独占生命周期、文件导入与模型来源/公开规则。
 - `toolbox_proxy.rs`、`toolbox_conversion.rs`：子应用代理及转换产物回存。
 - `initial_password.rs`、`mail.rs`、`drive_activity.rs`、`monitor.rs`、`web_assets.rs`：首次改密、邮件、活动、监控与静态资源。
+- `runtime_busy.rs`：供管理脚本读取的活动下载数和工坊启动状态，不返回账号或任务内容。
 
 Drive 由 `main.rs` 和 `import_directory.rs` 组成。Cargo workspace 当前仅包含 Core、Drive 两个二进制项目。Rust 工具链固定在 `rust-toolchain.toml`，依赖版本由各应用锁文件和镜像构建文件维护。
 
@@ -60,6 +61,7 @@ Drive 由 `main.rs` 和 `import_directory.rs` 组成。Cargo workspace 当前仅
 | `storage/users/<storage_dir>/applio` | `models`、`audios`、`outputs`、`datasets` 与 `.runtime` |
 | `storage/public` | 公共网盘及 `applio_models`、`applio_pretrained`、`uvr5_models` 资源池 |
 | `storage/jobs_tmp/<job_id>` | Core 处理和提交前的随机任务暂存 |
+| `storage/backups/<UTC时间-随机值>` | 手动导出的两份独立 SQLite 快照和校验清单，不提交 Git |
 | `services/toolbox/convertx/data` | `/workspace`：转换 SQLite、用户任务、输入、产物及运行时目录 |
 | `services/toolbox/it-tools/runtime` | IT-Tools 容器的唯一可写 `/tmp` 挂载 |
 | `target` | 忽略提交的隔离测试数据、报告与构建输出 |
@@ -156,6 +158,8 @@ yt-dlp 负责网页解析并读取受控进度行，失败时按代码支持的�
 
 任务 `status` 为 `queued/running/cancelling/cancelled/completed/error`，`phase` 区分解析、下载、转换及保存。响应包含下载字节、可选总量/百分比/速度/ETA、可取消状态和稳定消息代码。未知总量不伪造百分比，字节下载完仍需转换/保存；只有 Drive 提交后才完成。保存阶段不可取消，返回 409；取消中/已取消重复请求返回当前状态。运行子命令具有独立进程组，取消需结束并回收自己的子进程与任务暂存，不能将清理失败报告为已成功取消。
 
+门户的 `useDownloadTasks` 在登录并完成首次改密后统一轮询，下载页和全局任务面板共享请求；换页面不重建轮询，换账号会中止旧请求。普通好友停用下载服务后不再轮询，管理员仍可管理任务。全局面板只展示本人下载和本页会话的上传，提供上传暂停/继续、下载取消及完成后的目录/放映室/UVR 入口，路径采用 Drive 实际返回值。Applio 电脑导入的中间上传只显示进行中的进度，不提供已清理临时文件的快捷入口。上传队列和“已清除”偏好只在浏览器内存中，Core 下载历史仍不能跨重启保存。
+
 `POST /api/toolbox/media` 提供受控 FFmpeg 音频处理，`GET /api/toolbox/audio/preview` 生成真实波形峰值。门户支持波形选区、双轨预听和 −16 LUFS 响度处理；导出创建新文件并展示 Drive 实际返回的名称。工具箱及 Applio 音频初始为空，刷新候选不自动选第一项。
 
 ## 工具箱子应用
@@ -176,7 +180,7 @@ IT-Tools 编译入口仅导入 19 个工具目录，覆盖 JSON/CSV/YAML/TOML、
 
 ## Applio 独占工作区与导入
 
-`GET /api/applio/workspace` 返回所有者、运行实例、原生入口与模型列表；`POST /api/applio/runtime` 控制申请/释放。门户空闲首次进入自动申请一次，主动释放后不被轮询重新拉起。状态按容器 ID 与启动时间识别，暂时健康异常保留 iframe；新窗口入口仍为门户 `/applio`，以保留文件桥接。
+`GET /api/applio/workspace` 返回所有者、运行实例、原生入口与模型列表；`POST /api/applio/runtime` 控制申请/释放。进入页面先展示模型库和离线导入，仅显式点击启动才申请工坊，待处理 UVR 音频也等待该操作。模型链接下载仍需本人运行容器。状态按容器 ID 与启动时间识别，暂时健康异常保留 iframe；新窗口入口仍为门户 `/applio`，以保留文件桥接。
 
 Core 创建的五个挂载固定为当前用户 `applio`→`/workspace`、其 `models`→`/app/logs`、公共池→`/public:ro`、启动脚本与 bootstrap 只读挂载。切换用户重建运行时，不更改文件归属。镜像准备不长期持有生命周期锁；停止/新申请使旧请求失效，构建完成后重验账号和占用。原生 HTTP/SSE/WS 代理先核对所有者；请求读租约保护到上游响应头，SSE 响应体不持有启停锁。模型下载绑定已检查的容器 ID，旧请求不能借同名容器写入新工作区。
 
