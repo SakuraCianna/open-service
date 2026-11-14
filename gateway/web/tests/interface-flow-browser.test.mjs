@@ -15,7 +15,7 @@ const browserPath = process.env.CHROME_PATH || ['/usr/bin/chromium', '/usr/bin/g
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const user = { id: 7, email: 'friend@example.invalid', storage_dir: 'friend', role: 'user', quota_gb: 50 };
 const token = 'aBcD'.repeat(16);
-const room = { room_code: 'ABC234', title: 'Fixture room', host_email: 'host@example.invalid', video_source_type: 'drive', video_scope: 'personal', video_path_or_url: 'downloads/movie.mp4', stream_url: '/media-held.mp4', is_playing: false, current_time_sec: 4, playback_rate: 1, updated_at: Math.floor(Date.now()/1000), members: ['host@example.invalid', user.email, 'viewer@example.invalid'], recent_chats: [] };
+const room = { room_code: 'ABC234', title: 'Fixture room', host_email: 'host@example.invalid', video_source_type: 'drive', video_scope: 'personal', video_path_or_url: 'downloads/movie.mp4', stream_url: '/media-held.mp4', is_playing: false, current_time_sec: 4, playback_rate: 1, updated_at: Math.floor(Date.now()/1000), members: ['host@example.invalid', user.email, 'viewer@example.invalid'], recent_chats: [],host_only:false,media_revision:1,subtitle_path:null,subtitle_url:null };
 
 async function connect(url) {
   const socket = new WebSocket(url); await once(socket, 'open');
@@ -65,6 +65,8 @@ test('watch invitations, real sync UI states and downloader handoffs work in Chr
   let browser; let browserCdp; let page;
   const calls = []; const errors = []; const external = [];
   let authorized = false; let holdTasks = false; let heldTasks = null; let holdPersonal = false; const heldPersonal = [];
+  let currentRoom={...room};let preflightStatuses=[];let subtitleNonce=0;let holdSubtitleList=false;const heldSubtitleLists=[];let subtitleStreamFailure=false;
+  let holdSubtitleStream=false;const heldSubtitleStreams=[];let holdCreate=false;let heldCreate=null;let holdRoomGet=false;const heldRoomGets=[];
   const tasks = [
     ['wav', user.email, 'wav_applio', 'completed', 'applio/audios/song(1).wav'],
     ['video', user.email, 'mp4_best', 'completed', 'downloads/movie(2).mp4'],
@@ -85,6 +87,7 @@ test('watch invitations, real sync UI states and downloader handoffs work in Chr
     await page.send('Page.enable');await page.send('Runtime.enable');await page.send('Network.enable');
     page.on('Runtime.exceptionThrown',({exceptionDetails})=>errors.push(exceptionDetails.exception?.description||exceptionDetails.text));
     const fulfill=async(requestId,value,status=200)=>{try{await page.send('Fetch.fulfillRequest',{requestId,responseCode:status,responseHeaders:[{name:'Content-Type',value:'application/json'}],body:Buffer.from(JSON.stringify(value)).toString('base64')})}catch(error){if(!/Invalid InterceptionId|Invalid state|No resource|Browser connection closed/.test(error.message))errors.push(error.message)}};
+    const fulfillSubtitle=requestId=>page.send('Fetch.fulfillRequest',{requestId,responseCode:200,responseHeaders:[{name:'Content-Type',value:'text/vtt'}],body:Buffer.from('WEBVTT\n\n00:00:00.000 --> 00:00:10.000\nFixture subtitles\n').toString('base64')});
     page.on('Fetch.requestPaused',event=>{void(async()=>{
       const {requestId,request}=event;const url=new URL(request.url);
       if(url.origin!==origin){external.push(request.url);await page.send('Fetch.failRequest',{requestId,errorReason:'BlockedByClient'});return}
@@ -92,10 +95,37 @@ test('watch invitations, real sync UI states and downloader handoffs work in Chr
       if(!url.pathname.startsWith('/api/')){await page.send('Fetch.continueRequest',{requestId});return}
       const body=request.postData?JSON.parse(request.postData):null;calls.push({path:url.pathname,method:request.method,query:Object.fromEntries(url.searchParams),body});
       if(url.pathname==='/api/watch/rooms'&&request.method==='GET')return fulfill(requestId,[]);
-      if(url.pathname==='/api/watch/rooms/ABC234/join'){assert.equal(body.invite_token,token);authorized=true;return fulfill(requestId,room)}
-      if(url.pathname==='/api/watch/rooms/ABC234')return fulfill(requestId,authorized?room:{error:'Invitation required'},authorized?200:403);
+      if(url.pathname==='/api/watch/rooms/ABC234/join'){assert.equal(body.invite_token,token);authorized=true;return fulfill(requestId,currentRoom)}
+      if(url.pathname==='/api/watch/rooms/ABC234'){
+        if(holdRoomGet){heldRoomGets.push(requestId);return}
+        const status=preflightStatuses.shift();
+        if(status===0)return page.send('Fetch.failRequest',{requestId,errorReason:'InternetDisconnected'});
+        if(status)return fulfill(requestId,{code:status===401?'auth.required':'request.forbidden',params:{},error:'Fixture permission failure'},status);
+        return fulfill(requestId,authorized?currentRoom:{error:'Invitation required'},authorized?200:403);
+      }
       if(url.pathname==='/api/watch/rooms/DEF567')return fulfill(requestId,{...room,room_code:'DEF567',stream_url:'/other-held.mp4'});
-      if(url.pathname==='/api/watch/rooms'&&request.method==='POST')return fulfill(requestId,room);
+      if(url.pathname==='/api/watch/rooms'&&request.method==='POST'){if(holdCreate){heldCreate=requestId;return}return fulfill(requestId,room)}
+      if(url.pathname.endsWith('/settings')){
+        assert.equal(request.method,'PATCH');assert.deepEqual(Object.keys(body),['host_only']);
+        currentRoom={...currentRoom,host_only:body.host_only};await fulfill(requestId,currentRoom);
+        await page.send('Runtime.evaluate',{expression:`window.__sockets.filter(socket=>socket.url.includes('/api/watch/ws/')).at(-1).emit(${JSON.stringify({type:'room_event',action:'settings',sender:user.email,room:currentRoom})})`});return;
+      }
+      if(url.pathname.endsWith('/subtitles')){
+        if(request.method==='GET'){
+          const value={media_revision:currentRoom.media_revision,items:[{name:currentRoom.media_revision===1?'movie.en.srt':currentRoom.media_revision===2?'older.srt':'newer.vtt',rel_path:currentRoom.media_revision===1?'downloads/movie.en.srt':currentRoom.media_revision===2?'downloads/older.srt':'downloads/newer.vtt'}]};
+          if(holdSubtitleList){heldSubtitleLists.push({requestId,value});return}return fulfill(requestId,value);
+        }
+        assert.equal(request.method,'PUT');assert.deepEqual(Object.keys(body).sort(),['media_revision','path']);
+        if(body.media_revision!==currentRoom.media_revision)return fulfill(requestId,{error:'Video changed'},409);
+        currentRoom={...currentRoom,subtitle_path:body.path,subtitle_url:body.path?`/api/watch/rooms/ABC234/subtitle?revision=${currentRoom.media_revision}&change=${++subtitleNonce}`:null};
+        await fulfill(requestId,currentRoom);
+        await page.send('Runtime.evaluate',{expression:`window.__sockets.filter(socket=>socket.url.includes('/api/watch/ws/')).at(-1).emit(${JSON.stringify({type:'room_event',action:'subtitle',sender:user.email,room:currentRoom})})`});return;
+      }
+      if(url.pathname.endsWith('/subtitle')){
+        if(holdSubtitleStream){heldSubtitleStreams.push(requestId);return}
+        if(subtitleStreamFailure)return fulfill(requestId,{error:'Subtitle fixture unavailable'},500);
+        return fulfillSubtitle(requestId);
+      }
       if(url.pathname==='/api/drive/files'){
         const currentPath=url.searchParams.get('path')||'';
         const value={scope:url.searchParams.get('scope'),current_path:currentPath,items:[{name:'root.mp4',rel_path:url.searchParams.get('scope')==='public'?'public.mp4':currentPath?currentPath+'/root.mp4':'root.mp4',is_dir:false,size:1,modified_at:1}],used_bytes:1,quota_bytes:1024};
@@ -123,11 +153,22 @@ test('watch invitations, real sync UI states and downloader handoffs work in Chr
     };
     const click=text=>evaluate(`(()=>{const button=[...document.querySelectorAll('button')].find(node=>node.textContent.trim()===${JSON.stringify(text)});if(!button)throw Error('Missing button');button.click()})()`);
     const input=async(selector,value)=>{await evaluate(`(()=>{const node=document.querySelector(${JSON.stringify(selector)});Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(node,${JSON.stringify(value)});node.dispatchEvent(new Event('input',{bubbles:true}))})()`)};
+    const select=(selector,value)=>evaluate(`(()=>{const node=document.querySelector(${JSON.stringify(selector)});Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(node,${JSON.stringify(value)});node.dispatchEvent(new Event('change',{bubbles:true}))})()`);
     const socket=`window.__sockets.filter(socket=>socket.url.includes('/api/watch/ws/')).at(-1)`;
     const emit=value=>evaluate(`${socket}.emit(${JSON.stringify(value)})`);
     const status=expected=>waitFor(`document.querySelector('[data-testid="watch-sync-status"]')?.dataset.syncState===${JSON.stringify(expected)}`);
+    const mountRoom=async()=>{
+      currentRoom={...room};authorized=true;
+      const count=await evaluate(`window.__sockets.filter(socket=>socket.url.includes('/api/watch/ws/')).length`);
+      await evaluate(`window.__view('downloader');window.__initialCode('ABC234')`);await waitFor(`document.querySelector('video')===null`);
+      await evaluate(`window.__view('watch')`);
+      await waitFor(`document.querySelector('video')!==null&&window.__sockets.filter(socket=>socket.url.includes('/api/watch/ws/')).length>${count}`);
+      await evaluate(`${socket}.open()`);await emit({type:'room_state',action:'initial',room:currentRoom});
+    };
     await page.send('Page.navigate',{url:origin+'/__interface-flow'});
     await waitFor(`document.querySelector('[data-testid="watch-join-entry"]')!==null`);
+    await waitFor(`document.querySelector('[data-testid="watch-create-source"]')?.tagName==='SELECT'`);
+    assert.equal(await evaluate(`document.querySelector('[data-testid="watch-create-source"]').value`),'');
     await capture('join');
 
     await t.test('a room code uses GET and cannot bypass invitation authorization',async()=>{
@@ -157,11 +198,99 @@ test('watch invitations, real sync UI states and downloader handoffs work in Chr
       await evaluate('window.__rejectPlay=false');await click('播放视频');await status('ready');
       await click('对齐到我');assert.equal(await evaluate('window.__sent.at(-1).action'),'seek');
     });
-    await t.test('disconnect stays red despite a late play promise and unmount releases media',async()=>{
+    await t.test('host-only controls block guest native timeline events while keeping local volume',async()=>{
+      currentRoom={...room,host_email:user.email};await emit({type:'room_state',action:'sync',room:currentRoom});
+      await waitFor(`document.querySelector('button[role="switch"]')!==null`);
+      await evaluate(`document.querySelector('button[role="switch"]').click()`);
+      await waitFor(`document.querySelector('button[role="switch"]')?.getAttribute('aria-checked')==='true'`);
+      assert.equal(calls.findLast(call=>call.path.endsWith('/settings')).body.host_only,true);
+      currentRoom={...currentRoom,host_email:room.host_email};await emit({type:'room_event',action:'settings',sender:room.host_email,room:currentRoom});
+      await waitFor(`document.querySelector('button[role="switch"]')===null&&document.querySelector('[data-testid="watch-subtitle-select"]')?.disabled`);
+      const before=await evaluate('window.__sent.length');
+      for(const offset of [.5,68]){
+        await evaluate(`(()=>{const video=document.querySelector('video');video.currentTime=${currentRoom.current_time_sec+offset};video.dispatchEvent(new Event('seeked'));video.volume=.2;video.dispatchEvent(new Event('volumechange'))})()`);
+        assert.equal(await evaluate('window.__sent.length'),before);
+        assert.ok(Math.abs(await evaluate('document.querySelector("video").currentTime')-currentRoom.current_time_sec)<.01);
+      }
+      assert.equal(await evaluate('document.querySelector("video").volume'),.2);
+      assert.equal(await evaluate('document.querySelector("video").controls'),true);
+      await emit({type:'room_error',code:'room.host_only',params:{},error:'Untranslated fallback',room:currentRoom});
+      await waitFor(`window.__notices.some(notice=>notice.text.includes('房主')&&!notice.text.includes('fallback'))`);
+      currentRoom={...currentRoom,host_only:false};await emit({type:'room_event',action:'settings',sender:room.host_email,room:currentRoom});
+      await waitFor(`document.querySelector('[data-testid="watch-subtitle-select"]')?.disabled===false`);
+    });
+    await t.test('manual subtitles parse in a real TextTrack, clear, and retry a load failure',async()=>{
+      await waitFor(`document.querySelector('[data-testid="watch-subtitle-select"] option[value="downloads/movie.en.srt"]')!==null`);
+      assert.equal(await evaluate('document.querySelector("video track")===null'),true);
+      assert.equal(await evaluate('document.querySelector("[data-testid=watch-subtitle-select]").value'),'');
+      await select('[data-testid="watch-subtitle-select"]','downloads/movie.en.srt');
+      await waitFor(`document.querySelector('video track')!==null`);
+      await evaluate(`document.querySelector('video track').track.mode='showing'`);
+      await waitFor(`document.querySelector('video track')?.track.cues?.length===1`);
+      assert.equal(await evaluate(`document.querySelector('video track').track.cues[0].text`),'Fixture subtitles');
+      assert.equal(await evaluate(`document.querySelector('video track').track.cues[0].endTime`),10);
+      await select('[data-testid="watch-subtitle-select"]','');await waitFor(`document.querySelector('video track')===null`);
+      assert.equal(calls.findLast(call=>call.path.endsWith('/subtitles')&&call.method==='PUT').body.path,null);
+      subtitleStreamFailure=true;await select('[data-testid="watch-subtitle-select"]','downloads/movie.en.srt');
+      await waitFor(`document.querySelector('video track')!==null`);await evaluate(`document.querySelector('video track').track.mode='showing'`);
+      await waitFor(`document.querySelector('video track')?.readyState===3`);
+      await waitFor(`document.querySelector('[data-testid="watch-subtitle-error"]')!==null`);
+      subtitleStreamFailure=false;holdSubtitleStream=true;
+      const changes=calls.filter(call=>call.path.endsWith('/subtitles')&&call.method==='PUT').length;
+      await evaluate(`document.querySelector('[data-testid="watch-subtitle-error"] button').click()`);
+      await waitFor(`document.querySelector('video track')?.getAttribute('src')?.includes('retry=1')`);
+      await evaluate(`document.querySelector('video track').track.mode='showing'`);
+      assert.equal(await evaluate(`document.querySelector('[data-testid="watch-subtitle-error"] button')?.disabled`),true);
+      await waitFor(`document.querySelector('[data-testid="watch-subtitle-error"] button')?.disabled===false`,15000);
+      assert.equal(heldSubtitleStreams.length,1);
+      await evaluate(`document.querySelector('[data-testid="watch-subtitle-error"] button').click()`);
+      await waitFor(`document.querySelector('video track')?.getAttribute('src')?.includes('retry=2')`);
+      await evaluate(`document.querySelector('video track').track.mode='showing'`);
+      const until=Date.now()+15000;while(heldSubtitleStreams.length<2&&Date.now()<until)await pause(30);assert.equal(heldSubtitleStreams.length,2);
+      holdSubtitleStream=false;
+      for(const requestId of heldSubtitleStreams.splice(0))await fulfillSubtitle(requestId).catch(error=>{if(!/Invalid InterceptionId|Invalid state/.test(error.message))throw error});
+      await waitFor(`document.querySelector('video track')?.track.cues?.length===1&&document.querySelector('[data-testid="watch-subtitle-error"]')===null`);
+      assert.equal(calls.filter(call=>call.path.endsWith('/subtitles')&&call.method==='PUT').length,changes);
+    });
+    await t.test('a new video clears tracks and ignores late subtitle lists from an older revision',async()=>{
+      holdSubtitleList=true;currentRoom={...currentRoom,media_revision:2,stream_url:'/other-held.mp4',subtitle_path:null,subtitle_url:null};
+      await emit({type:'room_event',action:'switch_video',sender:room.host_email,room:currentRoom});
+      const until=Date.now()+15000;while(!heldSubtitleLists.length&&Date.now()<until)await pause(30);assert.ok(heldSubtitleLists.length);
+      assert.equal(await evaluate(`document.querySelector('video track')===null`),true);
+      holdSubtitleList=false;currentRoom={...currentRoom,media_revision:3,stream_url:'/third-held.mp4'};
+      await emit({type:'room_event',action:'switch_video',sender:room.host_email,room:currentRoom});
+      for(const pending of heldSubtitleLists.splice(0))await fulfill(pending.requestId,pending.value);
+      await waitFor(`document.querySelector('[data-testid="watch-subtitle-select"] option[value="downloads/newer.vtt"]')!==null`);
+      assert.equal(await evaluate(`document.querySelector('[data-testid="watch-subtitle-select"] option[value="downloads/older.srt"]')===null`),true);
+      assert.equal(await evaluate(`document.querySelector('[data-testid="watch-subtitle-select"]').value`),'');
+      await evaluate(`document.querySelector('video').dispatchEvent(new Event('loadedmetadata'))`);await status('ready');
+      await emit({type:'room_event',action:'switch_video',sender:room.host_email,room:{...room,media_revision:2,stream_url:'/other-held.mp4',subtitle_path:'downloads/older.srt',subtitle_url:'/old-subtitle.vtt'}});
+      assert.equal(await evaluate(`document.querySelector('video').getAttribute('src')`),'/third-held.mp4');
+      assert.equal(await evaluate(`document.querySelector('video track')===null`),true);await status('ready');
+      for(const action of ['chat','members','switch_video']){
+        currentRoom={...currentRoom,current_time_sec:currentRoom.current_time_sec+10};
+        await emit({type:'room_event',action,sender:user.email,room:currentRoom});await status('ready');
+        assert.equal(await evaluate(`document.querySelector('video').currentTime`),currentRoom.current_time_sec);
+      }
+    });
+    await t.test('reconnect preserves media, drops offline events and applies only the new socket snapshot',async()=>{
       await evaluate('window.__holdPlay=true;window.__oldVideo.__paused=true');
-      await emit({type:'room_state',action:'sync',room:{...room,is_playing:true}});await status('applying');
-      await evaluate(`${socket}.close()`);await status('closed');
-      await evaluate('window.__playResolvers.splice(0).forEach(resolve=>resolve())');await pause(50);await status('closed');
+      await emit({type:'room_state',action:'sync',room:{...currentRoom,is_playing:true}});await status('applying');
+      const count=await evaluate(`window.__sockets.filter(socket=>socket.url.includes('/api/watch/ws/')).length`);
+      const before=await evaluate('window.__sent.length');
+      await evaluate(`window.__beforeReconnect=${socket};window.__retainedSrc=window.__oldVideo.getAttribute('src');${socket}.close()`);await status('reconnecting');
+      assert.equal(await evaluate('window.__oldVideo.paused'),false);
+      assert.equal(await evaluate('window.__oldVideo.getAttribute("src")===window.__retainedSrc'),true);
+      await evaluate(`window.__oldVideo.currentTime=80;window.__oldVideo.dispatchEvent(new Event('seeked'));window.__playResolvers.splice(0).forEach(resolve=>resolve())`);
+      await status('reconnecting');
+      await waitFor(`window.__sockets.filter(socket=>socket.url.includes('/api/watch/ws/')).length>${count}`);
+      await evaluate(`${socket}.open()`);await status('waiting');
+      assert.equal(await evaluate('window.__sent.length'),before);
+      await evaluate('window.__holdPlay=false');
+      currentRoom={...currentRoom,is_playing:false,current_time_sec:37};await emit({type:'room_state',action:'initial',room:currentRoom});await status('ready');
+      await evaluate(`window.__beforeReconnect.emit(${JSON.stringify({type:'room_state',action:'sync',room:{...room,current_time_sec:2}})})`);
+      assert.equal(await evaluate('window.__oldVideo.currentTime'),37);
+      assert.equal(await evaluate('window.__sent.length'),before);
       await evaluate(`window.__view('downloader')`);await waitFor(`document.querySelector('[data-testid="watch-sync-status"]')===null`);
       assert.equal(await evaluate('window.__oldVideo.paused&&!window.__oldVideo.hasAttribute("src")&&window.__oldVideo.__released'),true);
     });
@@ -174,6 +303,18 @@ test('watch invitations, real sync UI states and downloader handoffs work in Chr
       await click('去分离人声');await click('建房一起看');
       await evaluate(`document.querySelector('button[aria-label="在网盘中打开"]').click()`);
       assert.deepEqual(await evaluate('window.__actions'),[{kind:'uvr',path:'applio/audios/song(1).wav'},{kind:'watch',path:'downloads/movie(2).mp4'},{kind:'folder',path:'applio/audios'}]);
+    });
+    await t.test('format cards omit paths and an explicit MP3 bitrate survives format switches',async()=>{
+      assert.equal(await evaluate(`document.querySelector('button[aria-pressed="true"]').textContent.trim()`),'原音频');
+      assert.equal(await evaluate(`[...document.querySelectorAll('button[aria-pressed]')].some(node=>node.textContent.includes('downloads')||node.textContent.includes('applio/audios'))`),false);
+      assert.equal(await evaluate(`document.querySelector('[aria-label="MP3 比特率"]')===null`),true);
+      await click('MP3');await select('[aria-label="MP3 比特率"]','192');
+      await input('input[type="url"]','https://example.invalid/bitrate-fixture');
+      await evaluate(`document.querySelector('input[type="url"]').form.requestSubmit()`);
+      await waitFor(`document.querySelector('input[type="url"]').value===''`);
+      assert.equal(calls.findLast(call=>call.path==='/api/downloader/tasks'&&call.method==='POST').body.format_mode,'mp3_192k');
+      await click('WAV');assert.equal(await evaluate(`document.querySelector('[aria-label="MP3 比特率"]')===null`),true);
+      await click('MP3');assert.equal(await evaluate(`document.querySelector('[aria-label="MP3 比特率"]').value`),'192');
     });
     await t.test('a slow listing is allowed to finish across the polling interval',async()=>{
       holdTasks=true;heldTasks=null;const start=calls.filter(call=>call.path==='/api/downloader/tasks').length;
@@ -188,10 +329,12 @@ test('watch invitations, real sync UI states and downloader handoffs work in Chr
       await waitFor(`document.querySelector('[data-testid="watch-create-source"]')?.value==='downloads/nested/selected.mp4'`);
       assert.equal(await evaluate(`(()=>{const node=document.querySelector('[data-testid="watch-create-source"]');return node.tagName!=='SELECT'||node.selectedOptions[0]?.value===node.value})()`),true);
       await evaluate(`document.querySelector('[data-watch-scope="public"]').click()`);
-      await waitFor(`document.querySelector('[data-testid="watch-create-source"]')?.value==='public.mp4'`);
+      await waitFor(`document.querySelector('[data-testid="watch-create-source"] option[value="public.mp4"]')!==null`);
+      assert.equal(await evaluate(`document.querySelector('[data-testid="watch-create-source"]').value`),'');
       assert.equal(await evaluate(`document.querySelector('[data-testid="watch-create-source"]').value.includes('selected')`),false);
     });
     await t.test('StrictMode initial entry and switching rooms restore the stream after old-effect cleanup',async()=>{
+      currentRoom={...room};
       await evaluate(`window.__view('downloader');window.__initialCode('ABC234')`);
       await waitFor(`document.querySelector('[data-testid="watch-join-entry"]')===null`);
       await evaluate(`window.__view('watch')`);
@@ -200,6 +343,63 @@ test('watch invitations, real sync UI states and downloader handoffs work in Chr
       await waitFor(`document.querySelector('video')?.getAttribute('src')==='/other-held.mp4'`);
       assert.equal(await evaluate(`document.querySelector('video')===window.__switchVideo`),true);
       assert.equal(await evaluate(`window.__sockets.filter(socket=>socket.url.includes('/api/watch/ws/')).at(-1).url.endsWith('/DEF567')`),true);
+    });
+    await t.test('fatal reconnect preflights stop on 401, 403 and 404 without reopening the room',async()=>{
+      for(const failure of [401,403,404]){
+        await mountRoom();const count=await evaluate(`window.__sockets.filter(socket=>socket.url.includes('/api/watch/ws/')).length`);
+        preflightStatuses=[failure];await evaluate(`${socket}.close()`);
+        await waitFor(`document.querySelector('video')===null&&document.querySelector('[data-testid="watch-join-entry"]')!==null`);
+        await pause(1300);assert.equal(await evaluate(`window.__sockets.filter(socket=>socket.url.includes('/api/watch/ws/')).length`),count);
+      }
+    });
+    await t.test('server and network failures back off, and leaving cancels a scheduled retry',async()=>{
+      await mountRoom();const count=await evaluate(`window.__sockets.filter(socket=>socket.url.includes('/api/watch/ws/')).length`);
+      const before=calls.filter(call=>call.path==='/api/watch/rooms/ABC234').length;
+      preflightStatuses=[503,0];await evaluate(`${socket}.close()`);await status('reconnecting');
+      await waitFor(`window.__sockets.filter(socket=>socket.url.includes('/api/watch/ws/')).length>${count}`,15000);
+      assert.equal(calls.filter(call=>call.path==='/api/watch/rooms/ABC234').length,before+3);
+      await evaluate(`${socket}.open()`);await emit({type:'room_state',action:'initial',room:currentRoom});
+      const lastCount=await evaluate(`window.__sockets.filter(socket=>socket.url.includes('/api/watch/ws/')).length`);
+      await evaluate(`window.__leavingVideo=document.querySelector('video');${socket}.close();window.__view('downloader')`);
+      await waitFor(`document.querySelector('video')===null`);await pause(1500);
+      assert.equal(await evaluate(`window.__sockets.filter(socket=>socket.url.includes('/api/watch/ws/')).length`),lastCount);
+      assert.equal(await evaluate(`window.__leavingVideo.paused&&!window.__leavingVideo.hasAttribute('src')`),true);
+    });
+    await t.test('new room navigation and leaving invalidate late create and join responses',async()=>{
+      await evaluate(`window.__initialCode(null);window.__view('watch')`);
+      await waitFor(`document.querySelector('[data-testid="watch-join-entry"]')!==null`);
+      await evaluate(`window.__preset({scope:'personal',path:'root.mp4'})`);
+      await waitFor(`document.querySelector('[data-testid="watch-create-source"]')?.value==='root.mp4'`);
+      holdCreate=true;
+      await evaluate(`document.querySelector('[data-testid="watch-create-source"]').form.requestSubmit()`);
+      let until=Date.now()+15000;while(!heldCreate&&Date.now()<until)await pause(30);assert.ok(heldCreate);
+      await input('[data-testid="watch-join-entry"]','DEF567');await click('加入');
+      await waitFor(`document.querySelector('video')?.getAttribute('src')==='/other-held.mp4'`);
+      const notices=await evaluate('window.__notices.length');
+      holdCreate=false;await fulfill(heldCreate,{...room,title:'Late create'});heldCreate=null;
+      await evaluate(`new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))`);
+      assert.equal(await evaluate(`document.querySelector('video').getAttribute('src')`),'/other-held.mp4');
+      assert.equal(await evaluate('window.location.pathname'),'/watch/DEF567');
+      assert.equal(await evaluate('window.__notices.length'),notices);
+
+      holdRoomGet=true;await evaluate(`window.__initialCode('ABC234')`);
+      until=Date.now()+15000;while(!heldRoomGets.length&&Date.now()<until)await pause(30);assert.equal(heldRoomGets.length,1);
+      await evaluate(`window.__initialCode('DEF567')`);
+      await waitFor(`document.querySelector('video')?.getAttribute('src')==='/other-held.mp4'&&window.location.pathname==='/watch/DEF567'`);
+      await fulfill(heldRoomGets.shift(),room);
+      await evaluate(`new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))`);
+      assert.equal(await evaluate(`document.querySelector('video').getAttribute('src')`),'/other-held.mp4');
+      assert.equal(await evaluate('window.location.pathname'),'/watch/DEF567');
+
+      await evaluate(`window.__initialCode('ABC234')`);
+      until=Date.now()+15000;while(!heldRoomGets.length&&Date.now()<until)await pause(30);assert.equal(heldRoomGets.length,1);
+      await click('离开');await waitFor(`document.querySelector('video')===null`);
+      const noticesAfterLeave=await evaluate('window.__notices.length');
+      holdRoomGet=false;await fulfill(heldRoomGets.shift(),{error:'Late join failure'},403);
+      await evaluate(`new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))`);
+      assert.equal(await evaluate(`document.querySelector('video')===null`),true);
+      assert.equal(await evaluate('window.location.pathname'),'/');
+      assert.equal(await evaluate('window.__notices.length'),noticesAfterLeave);
     });
     assert.deepEqual(external,[]);assert.deepEqual(errors,[]);
   } finally {

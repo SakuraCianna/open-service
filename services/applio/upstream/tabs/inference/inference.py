@@ -264,6 +264,8 @@ def refresh_presets():
 
 
 def output_path_fn(input_audio_path):
+    if not input_audio_path:
+        return ""
     original_name_without_extension = os.path.basename(input_audio_path).rsplit(".", 1)[
         0
     ]
@@ -619,7 +621,7 @@ def inference_tab():
                                 label=i18n("Select Audio"),
                                 info=i18n("Select the audio to convert."),
                                 choices=path_choices(sorted(audio_paths)),
-                                value=audio_paths[0] if audio_paths else "",
+                                value=None,
                                 interactive=True,
                                 allow_custom_value=True,
                             )
@@ -904,11 +906,7 @@ def inference_tab():
                             info=i18n(
                                 "The path where the output audio will be saved, by default in assets/audios/output.wav"
                             ),
-                            value=(
-                                output_path_fn(audio_paths[0])
-                                if audio_paths
-                                else os.path.join(now_dir, "assets", "audios", "output.wav")
-                            ),
+                            value="",
                             interactive=True,
                         )
                         export_format = gr.Dropdown(

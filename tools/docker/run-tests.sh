@@ -29,8 +29,12 @@ case "${1:-}" in
     cargo build --workspace --locked 2>&1 | tee /workspace/target/drive-integration-build.log
     python3 -B tools/test_drive_experience.py 2>&1 | tee /workspace/target/drive-integration.log
     ;;
+  watch-integration)
+    cargo build --workspace --locked 2>&1 | tee /workspace/target/watch-integration-build.log
+    python3 -B tools/test_watch_resilience.py 2>&1 | tee /workspace/target/watch-integration.log
+    ;;
   *)
-    echo 'Usage: run-tests.sh web|rust|python|drive-integration' >&2
+    echo 'Usage: run-tests.sh web|rust|python|drive-integration|watch-integration' >&2
     exit 2
     ;;
 esac

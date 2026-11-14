@@ -157,7 +157,7 @@ export const AudioTools: React.FC<Props> = ({ notify, onUploadAudio, active = tr
       .then((lists) => {
         if (controller.signal.aborted) return;
         const paths = Array.from(new Set(lists.flatMap((list) => list?.items.filter((item) => !item.is_dir && /\.(wav|mp3|flac|m4a|aac|ogg|opus|mp4|webm)$/i.test(item.name)).map((item) => item.rel_path) || [])));
-        setFiles(paths); setPrimary((value) => value || paths[0] || ''); setSecondary((value) => value || paths[1] || '');
+        setFiles(paths);
       });
     return () => { alive.current = false; controller.abort(); request.current?.abort(); audio.current?.pause(); backing.current?.pause(); outputAudio.current?.pause(); void graph.current?.context.close(); graph.current = null; };
   }, []);
