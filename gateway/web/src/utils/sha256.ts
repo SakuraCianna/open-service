@@ -122,21 +122,26 @@ export class StreamingSha256 {
 
 export async function computeFileSha256(
   file: File,
-  onProgress?: (pct: number) => void
+  onProgress?: (pct: number) => void,
+  signal?: AbortSignal
 ): Promise<string> {
+  signal?.throwIfAborted();
   const hasher = new StreamingSha256();
   const sliceSize = 4 * 1024 * 1024; // 每次只读 4MB 切片，浏览器内存零压力
   let offset = 0;
 
   while (offset < file.size) {
+    signal?.throwIfAborted();
     const end = Math.min(offset + sliceSize, file.size);
     const buf = await file.slice(offset, end).arrayBuffer();
+    signal?.throwIfAborted();
     hasher.update(new Uint8Array(buf));
     offset = end;
     if (onProgress) {
       onProgress(Math.round((offset / Math.max(file.size, 1)) * 100));
     }
   }
+  signal?.throwIfAborted();
   return hasher.digestHex();
 }
 
@@ -145,5 +150,8 @@ export function formatBytes(bytes: number): string {
   const units = ['B', 'KB', 'MB', 'GB', 'TB'];
   const i = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
   const val = bytes / Math.pow(1024, i);
-  return `${val.toFixed(i === 0 ? 0 : 2)} ${units[i]}`;
+  const locale = typeof document !== 'undefined' && document.documentElement?.lang === 'en' ? 'en' : 'zh-CN';
+  const digits = i === 0 ? 0 : 2;
+  const value = new Intl.NumberFormat(locale, { minimumFractionDigits: digits, maximumFractionDigits: digits }).format(val);
+  return `${value} ${units[i]}`;
 }

@@ -1,0 +1,4 @@
+python-docx==1.2.0
+PyMuPDF==1.28.0
+reportlab==4.4.9
+markdown-it-py==4.2.0

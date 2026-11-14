@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Open-Service email verification</title>
+  <style>
+    @media screen and (max-width: 640px) {
+      .page-padding { padding:24px 16px !important; }
+      .card-padding { padding:30px 24px !important; }
+      .hero-title { font-size:30px !important;line-height:41px !important; }
+      .verification-code { font-size:32px !important;letter-spacing:7px !important; }
+    }
+  </style>
+</head>
+<body style="margin:0;padding:0;width:100%;background-color:#f0f4f9;color:#1f1f1f;font-family:'Google Sans','Noto Sans SC','Microsoft YaHei','Segoe UI',sans-serif;-webkit-text-size-adjust:100%;">
+  <div style="display:none;max-height:0;overflow:hidden;opacity:0;color:#f0f4f9;">Your email verification code expires in 10 minutes.</div>
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="width:100%;background-color:#f0f4f9;border-collapse:collapse;">
+    <tr><td class="page-padding" align="center" style="padding:48px 24px;">
+      <!--[if mso]><table role="presentation" width="600" cellspacing="0" cellpadding="0" border="0"><tr><td><![endif]-->
+      <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="width:100%;max-width:600px;border:1px solid #dfe5ed;border-radius:28px;background-color:#ffffff;border-spacing:0;">
+        <tr><td class="card-padding" style="padding:38px 40px 36px;">
+          <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="width:100%;border-collapse:collapse;">
+            <tr>
+              <td style="vertical-align:middle;"><table role="presentation" cellspacing="0" cellpadding="0" border="0"><tr><td width="34" height="34" align="center" style="width:34px;height:34px;background-color:#0b57d0;border-radius:11px;color:#ffffff;font-size:21px;line-height:34px;font-weight:500;">o</td><td style="padding-left:10px;font-size:19px;line-height:28px;font-weight:500;letter-spacing:-0.4px;white-space:nowrap;">Open-Service</td></tr></table></td>
+              <td align="right" style="vertical-align:middle;"><table role="presentation" cellspacing="0" cellpadding="0" border="0"><tr><td width="6" height="6" style="width:6px;height:6px;border-radius:3px;background-color:#4285f4;"></td><td width="4"></td><td width="6" height="6" style="width:6px;height:6px;border-radius:3px;background-color:#ea4335;"></td><td width="4"></td><td width="6" height="6" style="width:6px;height:6px;border-radius:3px;background-color:#fbbc05;"></td><td width="4"></td><td width="6" height="6" style="width:6px;height:6px;border-radius:3px;background-color:#34a853;"></td></tr></table></td>
+            </tr>
+            <tr><td colspan="2" style="padding-top:35px;font-size:12px;line-height:18px;font-weight:500;color:#0b57d0;letter-spacing:0.5px;">Email verification</td></tr>
+            <tr><td colspan="2" class="hero-title" style="padding-top:9px;font-size:32px;line-height:44px;font-weight:500;letter-spacing:-0.8px;">Verification code</td></tr>
+            <tr><td colspan="2" style="padding-top:16px;font-size:14px;line-height:25px;color:#5f6368;">Use the code below to {{action_label}}.<br>Enter it on the verification page.</td></tr>
+            <tr><td colspan="2" style="padding-top:25px;font-size:11px;line-height:18px;color:#747775;">Account</td></tr>
+            <tr><td colspan="2" style="padding-top:4px;font-size:16px;line-height:25px;font-weight:500;word-break:break-all;">{{recipient_email}}</td></tr>
+            <tr><td colspan="2" style="padding-top:22px;">
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="width:100%;border-radius:20px;background-color:#f0f4fb;border:1px solid #e6ecf5;">
+                <tr><td align="center" style="padding:24px 14px 23px;">
+                  <div style="font-size:11px;line-height:18px;color:#5f6368;">Your 6-character code</div>
+                  <div class="verification-code" style="padding-top:10px;font-family:'Google Sans Code','Cascadia Mono',Consolas,monospace;font-size:38px;line-height:49px;font-weight:600;letter-spacing:9px;color:#0b57d0;">{{code}}</div>
+                  <div style="padding-top:11px;font-size:11px;line-height:18px;color:#747775;">Expires in 10 minutes. Keep this code to yourself.</div>
+                </td></tr>
+              </table>
+            </td></tr>
+            <tr><td colspan="2" style="padding-top:24px;font-size:12px;line-height:22px;color:#5f6368;">If you didn't request this, you can ignore this email.</td></tr>
+            <tr><td colspan="2" style="padding-top:28px;"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="width:100%;border-top:1px solid #e9edf2;"><tr><td style="padding-top:18px;font-size:11px;line-height:20px;color:#747775;">Open-Service</td><td align="right" style="padding-top:18px;font-size:11px;line-height:20px;"><a href="{{portal_url}}" style="color:#0b57d0;text-decoration:none;">Open the portal &#8594;</a></td></tr></table></td></tr>
+          </table>
+        </td></tr>
+      </table>
+      <!--[if mso]></td></tr></table><![endif]-->
+    </td></tr>
+  </table>
+</body>
+</html>

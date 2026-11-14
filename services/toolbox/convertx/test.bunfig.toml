@@ -1,0 +1,3 @@
+[test]
+preload = ["./portal-tests/preload.ts"]
+coverage = false

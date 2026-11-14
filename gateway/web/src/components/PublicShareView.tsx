@@ -1,13 +1,16 @@
+import { tr, msg, apiMessage, displayMessage, useLocale } from "../i18n";
 import React, { useEffect, useState } from 'react';
 import { Download, ShieldCheck, Clock, Copy, Check, FileText, AlertCircle, ArrowLeft } from 'lucide-react';
 import { ShareItem } from '../types';
 import { formatBytes } from '../utils/sha256';
+import { LanguageSwitch } from './LanguageSwitch';
 
 interface Props {
   token: string;
 }
 
 export const PublicShareView: React.FC<Props> = ({ token }) => {
+  useLocale();
   const [info, setInfo] = useState<ShareItem | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -18,7 +21,7 @@ export const PublicShareView: React.FC<Props> = ({ token }) => {
       .then(async (res) => {
         const data = await res.json();
         if (!res.ok) {
-          throw new Error(data.error || '无法获取分享文件信息');
+          throw new Error(apiMessage(data) || msg("publicshare.text_95e359c84d"));
         }
         setInfo(data);
       })
@@ -35,16 +38,17 @@ export const PublicShareView: React.FC<Props> = ({ token }) => {
 
   const getRemainingText = (expiresAt: number) => {
     const diffSec = expiresAt - Math.floor(Date.now() / 1000);
-    if (diffSec <= 0) return '已过期';
+    if (diffSec <= 0) return tr("publicshare.text_2fe0e3339a");
     const days = Math.floor(diffSec / 86400);
     const hours = Math.floor((diffSec % 86400) / 3600);
-    if (days > 0) return `${days} 天 ${hours} 小时后过期`;
+    if (days > 0) return tr("publicshare.text_c2e345ab94", { p0: days, p1: hours });
     const mins = Math.floor((diffSec % 3600) / 60);
-    return `${hours} 小时 ${mins} 分钟后过期`;
+    return tr("publicshare.text_a85f3535d9", { p0: hours, p1: mins });
   };
 
   return (
     <div className="min-h-screen bg-[#F8FAFD] flex flex-col justify-center items-center px-4 py-12">
+      <div className="absolute right-4 top-4"><LanguageSwitch /></div>
       <div className="w-full max-w-lg bg-white rounded-[28px] border border-[#E1E3E1] shadow-sm p-8">
         <div className="flex items-center justify-between mb-6">
           <div className="flex items-center gap-3">
@@ -52,29 +56,27 @@ export const PublicShareView: React.FC<Props> = ({ token }) => {
               O
             </div>
             <div>
-              <h1 className="text-lg font-medium text-[#1F1F1F]">文件分享</h1>
-              <p className="text-xs text-[#444746]">点击下方按钮即可直接下载</p>
+              <h1 className="text-lg font-medium text-[#1F1F1F]">{tr("publicshare.text_72821271ca")}</h1>
+              <p className="text-xs text-[#444746]">{tr("publicshare.text_512017df9f")}</p>
             </div>
           </div>
           <a
             href="/"
             className="inline-flex items-center gap-1.5 text-xs font-medium text-[#0B57D0] hover:bg-[#F0F4F9] px-3 py-1.5 rounded-full transition"
           >
-            <ArrowLeft className="w-3.5 h-3.5" />
-            返回首页
-          </a>
+            <ArrowLeft className="w-3.5 h-3.5" />{tr("publicshare.text_d66f4359da")}</a>
         </div>
 
         {loading && (
-          <div className="py-12 text-center text-sm text-[#444746]">正在读取文件信息...</div>
+          <div className="py-12 text-center text-sm text-[#444746]">{tr("publicshare.text_51dea870fe")}</div>
         )}
 
         {error && (
           <div className="bg-[#FCE8E6] border border-[#F9DEDC] text-[#B3261E] rounded-2xl p-5 flex items-start gap-3">
             <AlertCircle className="w-5 h-5 shrink-0 mt-0.5" />
             <div>
-              <div className="font-medium text-sm">链接已失效或不存在</div>
-              <div className="text-xs mt-1 opacity-90">{error}</div>
+              <div className="font-medium text-sm">{tr("publicshare.text_db26ec2cc0")}</div>
+              <div className="text-xs mt-1 opacity-90">{displayMessage(error)}</div>
             </div>
           </div>
         )}
@@ -94,9 +96,9 @@ export const PublicShareView: React.FC<Props> = ({ token }) => {
                     {formatBytes(info.file_size)}
                   </span>
                   <span>•</span>
-                  <span>分享人: {info.owner_email}</span>
+                  <span>{tr("publicshare.text_3991b7c433")}{' '}{info.owner_email}</span>
                   <span>•</span>
-                  <span>下载 {info.download_count} 次</span>
+                  <span>{tr('common.downloads', { count: info.download_count })}</span>
                 </div>
               </div>
             </div>
@@ -104,24 +106,20 @@ export const PublicShareView: React.FC<Props> = ({ token }) => {
             <div className="space-y-3 text-xs">
               <div className="flex items-center justify-between text-[#444746] bg-[#F8FAFD] px-4 py-3 rounded-xl border border-[#E1E3E1]">
                 <span className="inline-flex items-center gap-1.5">
-                  <Clock className="w-4 h-4 text-[#0B57D0]" />
-                  有效期
-                </span>
+                  <Clock className="w-4 h-4 text-[#0B57D0]" />{tr("publicshare.text_9c2a28e8f9")}</span>
                 <span className="font-medium text-[#1F1F1F]">{getRemainingText(info.expires_at)}</span>
               </div>
 
               <div className="bg-[#F8FAFD] p-4 rounded-xl border border-[#E1E3E1] space-y-2">
                 <div className="flex items-center justify-between">
                   <span className="inline-flex items-center gap-1.5 text-[#444746] font-medium">
-                    <ShieldCheck className="w-4 h-4 text-[#146C2E]" />
-                    SHA-256 校验值
-                  </span>
+                    <ShieldCheck className="w-4 h-4 text-[#146C2E]" />{tr("publicshare.text_c719a7c2a2")}</span>
                   <button
                     onClick={copySha256}
                     className="inline-flex items-center gap-1 text-[#0B57D0] hover:underline cursor-pointer"
                   >
                     {copiedSha ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                    {copiedSha ? '已复制' : '复制'}
+                    {copiedSha ? tr("publicshare.text_8f6f8d979c") : tr("publicshare.text_63d90d9773")}
                   </button>
                 </div>
                 <div className="font-mono-google text-[11px] text-[#1F1F1F] break-all bg-white px-3 py-2 rounded-lg border border-[#E1E3E1]">
@@ -135,9 +133,7 @@ export const PublicShareView: React.FC<Props> = ({ token }) => {
               download={info.filename}
               className="w-full py-3.5 px-6 rounded-full bg-[#0B57D0] hover:bg-[#0842A0] text-white font-medium text-sm flex items-center justify-center gap-2 shadow-sm transition"
             >
-              <Download className="w-4 h-4" />
-              下载文件
-            </a>
+              <Download className="w-4 h-4" />{tr("publicshare.text_3926d1bb98")}</a>
           </div>
         )}
       </div>

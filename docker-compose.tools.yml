@@ -1,0 +1,48 @@
+name: open-service-tools
+
+x-tools: &tools
+  image: open-service-tools:local
+  build:
+    context: .
+    dockerfile: tools/docker/Dockerfile
+  working_dir: /workspace
+  environment:
+    HOME: /workspace/target/home
+    TMPDIR: /workspace/target/tmp
+    TMP: /workspace/target/tmp
+    TEMP: /workspace/target/tmp
+    XDG_CACHE_HOME: /workspace/target/cache
+    XDG_CONFIG_HOME: /workspace/target/config
+    npm_config_cache: /workspace/target/npm-cache
+    CARGO_HOME: /workspace/.build/cargo-home
+    CARGO_TARGET_DIR: /workspace/target/cargo
+    CARGO_BUILD_JOBS: "2"
+    RUSTUP_TOOLCHAIN: "1.99.1"
+    PYTHONPYCACHEPREFIX: /workspace/target/python-cache
+    PYTHONDONTWRITEBYTECODE: "1"
+    PYTHONUTF8: "1"
+    CHROME_PATH: /usr/local/bin/chromium-test
+    TOOLBOX_SCREENSHOTS: none
+  volumes:
+    - type: bind
+      source: ${OPEN_SERVICE_TOOLS_OUTPUT_DIR:?Use manage.ps1 test-web/test-rust/test-python}
+      target: /workspace/target
+      bind:
+        create_host_path: false
+    - type: bind
+      source: ${OPEN_SERVICE_TOOLS_DIST_DIR:?Use manage.ps1 test-web/test-rust/test-python}
+      target: /workspace/gateway/web/dist
+      bind:
+        create_host_path: false
+  shm_size: 512mb
+
+services:
+  test-web:
+    <<: *tools
+    command: [web]
+  test-rust:
+    <<: *tools
+    command: [rust]
+  test-python:
+    <<: *tools
+    command: [python]

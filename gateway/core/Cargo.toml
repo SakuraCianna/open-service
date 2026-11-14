@@ -2,6 +2,7 @@
 name = "open-service-core"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 
 [dependencies]
 axum.workspace = true
@@ -26,3 +27,4 @@ futures-util.workspace = true
 tokio-util.workspace = true
 bytes.workspace = true
 http-body-util.workspace = true
+tokio-tungstenite.workspace = true

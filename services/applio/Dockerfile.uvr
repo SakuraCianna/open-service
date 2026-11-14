@@ -1,0 +1,10 @@
+# Add the locked plugin runtime to this project's existing, validated Applio image.
+ARG APPLIO_BASE_IMAGE=open-service-applio:3.7.1
+FROM ${APPLIO_BASE_IMAGE}
+COPY services/applio/uvr/ /app/uvr/
+ARG UVR_WHEEL_MIRROR=https://mirrors.ustc.edu.cn/pypi
+RUN --mount=type=cache,id=open-service-uvr-wheels,target=/app/.cache/uvr-wheels,sharing=locked \
+    --mount=type=cache,id=open-service-uvr-build-cache,target=/app/.cache/uvr-build,sharing=locked \
+    HOME=/app/.cache/uvr-build TMPDIR=/app/.cache/uvr-build \
+    PIP_CACHE_DIR=/app/.cache/uvr-build UVR_WHEEL_MIRROR="$UVR_WHEEL_MIRROR" \
+    /app/.venv/bin/python -B /app/uvr/install.py

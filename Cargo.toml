@@ -8,6 +8,7 @@ members = [
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.99.1"
 
 [workspace.dependencies]
 axum = { version = "0.7", features = ["ws", "macros", "multipart"] }
@@ -32,3 +33,4 @@ futures-util = "0.3"
 tokio-util = { version = "0.7", features = ["io"] }
 bytes = "1.7"
 http-body-util = "0.1"
+tokio-tungstenite = "0.24"

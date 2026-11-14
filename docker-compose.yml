@@ -10,6 +10,8 @@ services:
       - "${GATEWAY_HTTP_PORT:-21021}:80"
     volumes:
       - ./gateway/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./gateway/data/caddy/config:/config
+      - ./gateway/data/caddy/data:/data
     depends_on:
       - open-service-core
       - open-service-drive
@@ -31,6 +33,10 @@ services:
       - CORE_DATA_DIR=/app/data
       - CORE_DATABASE_URL=sqlite:///app/data/core.db?mode=rwc
       - DRIVE_INTERNAL_URL=http://open-service-drive:3001
+      - APPLIO_INTERNAL_URL=http://open-service-applio:7860
+      - CONVERTX_INTERNAL_URL=http://open-service-convertx:3000
+      - IT_TOOLS_INTERNAL_URL=http://open-service-it-tools:8080
+      - PUBLIC_BASE_URL=${PUBLIC_BASE_URL:-http://localhost:21021}
     volumes:
       - ./storage:/app/storage
       - ./gateway/data:/app/data
@@ -44,6 +50,8 @@ services:
               capabilities: [gpu, utility]
     networks:
       - open-service-net
+      - core-drive
+      - core-tools
 
   # 3. 独立网盘子服务 (Rust 64KB 流式分片断点续传 + SHA-256 校验 + HTTP Range 下载 + 7天免密分享)
   open-service-drive:
@@ -55,7 +63,8 @@ services:
     env_file:
       - .env
     environment:
-      - CORE_INTERNAL_PORT=3000
+      - DRIVE_INTERNAL_PORT=3001
+      - DRIVE_BIND_ADDR=0.0.0.0
       - STORAGE_ROOT_PATH=/app/storage
       - DRIVE_DATA_DIR=/app/data
       - DRIVE_DATABASE_URL=sqlite:///app/data/drive.db?mode=rwc
@@ -64,9 +73,59 @@ services:
       - ./storage:/app/storage
       - ./services/drive/data:/app/data
     networks:
-      - open-service-net
+      - core-drive
+
+  open-service-convertx:
+    image: open-service-convertx:0.20.0
+    build:
+      context: .
+      dockerfile: services/toolbox/convertx/Dockerfile
+    container_name: open-service-convertx
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [CHOWN, SETUID, SETGID]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - type: bind
+        source: ./services/toolbox/convertx/data
+        target: /workspace
+        bind:
+          create_host_path: false
+    networks:
+      - core-tools
+
+  open-service-it-tools:
+    image: open-service-it-tools:local
+    build:
+      context: .
+      dockerfile: services/toolbox/it-tools/Dockerfile
+    container_name: open-service-it-tools
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - type: bind
+        source: ./services/toolbox/it-tools/runtime
+        target: /tmp
+        bind:
+          create_host_path: false
+    networks:
+      - core-tools
+
+  # Core creates this service on demand with the current user's private mounts.
+  open-service-applio:
+    image: open-service-applio:3.7.1
+    container_name: open-service-applio
+    profiles: [core-managed]
+    entrypoint: [python, -c, "raise SystemExit('Start Applio from the portal')"]
 
 networks:
   open-service-net:
     name: open-service-net
-    driver: bridge
+    external: true
+  core-drive:
+    internal: true
+  core-tools:
+    internal: true

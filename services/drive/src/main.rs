@@ -1,8 +1,11 @@
+#[path = "../../../shared/i18n.rs"]
+mod i18n;
+
 use axum::{
     body::Body,
     extract::{Path as AxumPath, Query, Request, State},
     http::{header, HeaderMap, StatusCode},
-    response::{IntoResponse, Response},
+    response::Response,
     routing::{delete, get, post, put},
     Json, Router,
 };
@@ -10,23 +13,30 @@ use futures_util::StreamExt;
 use rand::{distributions::Alphanumeric, Rng};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use sqlx::{sqlite::SqlitePoolOptions, Row, SqlitePool};
+use sqlx::{
+    sqlite::{SqliteConnectOptions, SqlitePoolOptions, SqliteRow},
+    Row, SqlitePool,
+};
 use std::{
+    collections::HashMap,
     io::SeekFrom,
     net::SocketAddr,
     path::{Component, Path, PathBuf},
-    sync::Arc,
-    time::{SystemTime, UNIX_EPOCH},
+    str::FromStr,
+    sync::{Arc, Weak},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::{
     fs::{self, File},
     io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt},
+    sync::{Mutex, OwnedMutexGuard},
 };
 use tokio_util::io::ReaderStream;
 use tower_http::cors::CorsLayer;
 use tracing::{error, info};
 
 const STREAM_BUF_SIZE: usize = 64 * 1024; // 64KB 固定流式缓冲区，彻底防止大文件 OOM
+const DISPLAY_USAGE_TTL: Duration = Duration::from_secs(2);
 
 #[derive(Clone)]
 struct DriveState {
@@ -35,8 +45,51 @@ struct DriveState {
     chunks_dir: PathBuf,
     chunk_size: u64,
     max_share_days: u64,
-    core_internal_url: String,
-    http_client: reqwest::Client,
+    root_locks: Arc<KeyedLocks>,
+    session_locks: Arc<KeyedLocks>,
+    display_usage_cache: Arc<DisplayUsageCache>,
+}
+
+#[derive(Default)]
+struct DisplayUsageCache {
+    entries: Mutex<HashMap<String, UsageSnapshot>>,
+    #[cfg(test)]
+    scans: std::sync::atomic::AtomicUsize,
+}
+
+struct UsageSnapshot {
+    captured_at: Instant,
+    bytes: u64,
+}
+
+#[derive(Default)]
+struct KeyedLocks {
+    entries: Mutex<HashMap<String, Weak<Mutex<()>>>>,
+}
+
+impl KeyedLocks {
+    async fn lock(&self, key: &str) -> OwnedMutexGuard<()> {
+        let lock = {
+            let mut entries = self.entries.lock().await;
+            entries.retain(|_, value| value.strong_count() > 0);
+            if let Some(lock) = entries.get(key).and_then(Weak::upgrade) {
+                lock
+            } else {
+                let lock = Arc::new(Mutex::new(()));
+                entries.insert(key.to_string(), Arc::downgrade(&lock));
+                lock
+            }
+        };
+        lock.lock_owned().await
+    }
+}
+
+fn scope_lock_key(storage_dir: &str, scope: &str) -> String {
+    if scope == "public" {
+        "public".to_string()
+    } else {
+        format!("personal:{storage_dir}")
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -47,14 +100,7 @@ struct AuthUser {
     quota_gb: u64,
 }
 
-#[derive(Serialize)]
-struct ApiError {
-    error: String,
-}
-
-fn err_resp(status: StatusCode, msg: impl Into<String>) -> Response {
-    (status, Json(ApiError { error: msg.into() })).into_response()
-}
+fn err_resp(status: StatusCode, msg: impl Into<String>) -> Response { i18n::error(status, msg) }
 
 fn now_unix() -> i64 {
     SystemTime::now()
@@ -90,6 +136,16 @@ fn extract_auth_user(headers: &HeaderMap) -> Result<AuthUser, Response> {
         .and_then(|s| s.parse::<u64>().ok())
         .unwrap_or(50);
 
+    validate_filename(&storage_dir)?;
+    if !storage_dir
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        || !matches!(role.as_str(), "admin" | "user")
+        || !(1..=700).contains(&quota_gb)
+    {
+        return Err(err_resp(StatusCode::UNAUTHORIZED, "无效的网关身份信息"));
+    }
+
     Ok(AuthUser {
         email,
         role,
@@ -111,21 +167,43 @@ fn sanitize_email_to_dir(email: &str) -> String {
         .collect()
 }
 
-/// 严格校验相对路径，禁止任何 `..` 或根路径穿越
+fn validate_filename(name: &str) -> Result<(), Response> {
+    let stem = name.split('.').next().unwrap_or("").to_ascii_uppercase();
+    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && matches!(stem.as_bytes()[3], b'1'..=b'9'));
+    if name.is_empty()
+        || matches!(name, "." | "..")
+        || name.ends_with(['.', ' '])
+        || name.chars().any(|c| {
+            c.is_control() || matches!(c, '/' | '\\' | ':' | '<' | '>' | '"' | '|' | '?' | '*')
+        })
+        || reserved
+    {
+        return Err(err_resp(StatusCode::BAD_REQUEST, "非法文件或目录名称"));
+    }
+    Ok(())
+}
+
+/// 同时拒绝 Windows 与 Unix 路径前缀，避免跨部署环境产生不同解释。
 fn sanitize_rel_path(raw: &str) -> Result<PathBuf, Response> {
-    let trimmed = raw.trim().trim_start_matches(['/', '\\']);
-    if trimmed.is_empty() {
+    if raw.is_empty() {
         return Ok(PathBuf::new());
     }
-    let path = Path::new(trimmed);
+    if raw.starts_with('/') || raw.contains('\\') || raw.contains(':') || raw.contains('\0') {
+        return Err(err_resp(
+            StatusCode::BAD_REQUEST,
+            "禁止绝对路径或非法路径字符",
+        ));
+    }
+    let path = Path::new(raw);
     let mut clean = PathBuf::new();
     for comp in path.components() {
         match comp {
             Component::Normal(part) => {
                 let s = part.to_string_lossy();
-                if s.contains('\0') {
-                    return Err(err_resp(StatusCode::BAD_REQUEST, "非法路径字符"));
-                }
+                validate_filename(&s)?;
                 clean.push(part);
             }
             Component::CurDir => {}
@@ -140,7 +218,275 @@ fn sanitize_rel_path(raw: &str) -> Result<PathBuf, Response> {
     Ok(clean)
 }
 
+fn is_link_or_reparse(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 {
+            return true;
+        }
+    }
+    meta.file_type().is_symlink()
+}
+
+async fn verify_existing_chain(path: &Path) -> Result<(), Response> {
+    let mut current = PathBuf::new();
+    for component in path.components() {
+        if component == Component::ParentDir {
+            return Err(err_resp(StatusCode::BAD_REQUEST, "路径不可包含上级目录"));
+        }
+        current.push(component);
+        if matches!(component, Component::Prefix(_)) {
+            continue;
+        }
+        let meta = fs::symlink_metadata(&current)
+            .await
+            .map_err(|e| err_resp(StatusCode::NOT_FOUND, e.to_string()))?;
+        if is_link_or_reparse(&meta) {
+            return Err(err_resp(
+                StatusCode::FORBIDDEN,
+                "路径包含符号链接或重解析点",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn project_root() -> PathBuf {
+    if cfg!(unix) && Path::new("/app/open-service-drive").is_file() {
+        PathBuf::from("/app")
+    } else {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .to_path_buf()
+    }
+}
+
+fn anchored_path(anchor: &Path, configured: &Path) -> Result<PathBuf, Response> {
+    let relative = if configured.is_absolute() {
+        configured
+            .strip_prefix(anchor)
+            .map_err(|_| err_resp(StatusCode::FORBIDDEN, "配置路径必须位于项目目录"))?
+    } else {
+        configured
+    };
+    let mut clean = PathBuf::new();
+    for component in relative.components() {
+        match component {
+            Component::CurDir => {}
+            Component::Normal(part) => {
+                validate_filename(&part.to_string_lossy())?;
+                clean.push(part);
+            }
+            _ => return Err(err_resp(StatusCode::FORBIDDEN, "配置路径不能逃离项目目录")),
+        }
+    }
+    Ok(anchor.join(clean))
+}
+
+async fn checked_path(base: &Path, rel: &Path) -> Result<PathBuf, Response> {
+    verify_existing_chain(base).await?;
+    let mut full = base.to_path_buf();
+    for component in rel.components() {
+        if !matches!(component, Component::Normal(_)) {
+            return Err(err_resp(StatusCode::BAD_REQUEST, "无效的相对路径组件"));
+        }
+        full.push(component);
+        let meta = fs::symlink_metadata(&full)
+            .await
+            .map_err(|_| err_resp(StatusCode::NOT_FOUND, "文件或目录不存在"))?;
+        if is_link_or_reparse(&meta) {
+            return Err(err_resp(
+                StatusCode::FORBIDDEN,
+                "不允许访问符号链接或目录联接",
+            ));
+        }
+    }
+    let canonical_base = fs::canonicalize(base)
+        .await
+        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let canonical_full = fs::canonicalize(&full)
+        .await
+        .map_err(|_| err_resp(StatusCode::NOT_FOUND, "文件或目录不存在"))?;
+    if !canonical_full.starts_with(canonical_base) {
+        return Err(err_resp(StatusCode::FORBIDDEN, "路径超出存储目录"));
+    }
+    Ok(full)
+}
+
+async fn ensure_safe_dir(base: &Path, rel: &Path) -> Result<PathBuf, Response> {
+    verify_existing_chain(base).await?;
+    let mut full = base.to_path_buf();
+    for component in rel.components() {
+        if !matches!(component, Component::Normal(_)) {
+            return Err(err_resp(StatusCode::BAD_REQUEST, "无效的目录组件"));
+        }
+        full.push(component);
+        match fs::symlink_metadata(&full).await {
+            Ok(meta) if is_link_or_reparse(&meta) || !meta.is_dir() => {
+                return Err(err_resp(
+                    StatusCode::FORBIDDEN,
+                    "目标目录包含重解析点或非目录文件",
+                ))
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                match fs::create_dir(&full).await {
+                    Ok(()) => {}
+                    // Concurrent initialization may create this component first.
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    Err(e) => {
+                        return Err(err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+                    }
+                }
+            }
+            Err(e) => return Err(err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string())),
+        }
+        let meta = fs::symlink_metadata(&full)
+            .await
+            .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        if is_link_or_reparse(&meta) || !meta.is_dir() {
+            return Err(err_resp(
+                StatusCode::FORBIDDEN,
+                "目标目录包含符号链接或非目录文件",
+            ));
+        }
+    }
+    checked_path(base, rel).await
+}
+
+fn file_version(meta: &std::fs::Metadata) -> String {
+    let modified = meta
+        .modified()
+        .ok()
+        .and_then(|v| v.duration_since(UNIX_EPOCH).ok())
+        .map(|v| v.as_nanos())
+        .unwrap_or(0);
+    let created = meta
+        .created()
+        .ok()
+        .and_then(|v| v.duration_since(UNIX_EPOCH).ok())
+        .map(|v| v.as_nanos())
+        .unwrap_or(0);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        format!(
+            "{}:{modified}:{created}:{}:{}",
+            meta.len(),
+            meta.dev(),
+            meta.ino()
+        )
+    }
+    #[cfg(not(unix))]
+    {
+        format!("{}:{modified}:{created}", meta.len())
+    }
+}
+
+fn numbered_filename(filename: &str, suffix: u64) -> String {
+    if suffix == 0 {
+        return filename.to_string();
+    }
+    let path = Path::new(filename);
+    let stem = path
+        .file_stem()
+        .and_then(|v| v.to_str())
+        .unwrap_or(filename);
+    match path.extension().and_then(|v| v.to_str()) {
+        Some(ext) => format!("{stem}({suffix}).{ext}"),
+        None => format!("{filename}({suffix})"),
+    }
+}
+
+struct TempFileGuard(PathBuf);
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+async fn publish_staged(
+    state: &DriveState,
+    user: &AuthUser,
+    scope: &str,
+    root: &Path,
+    dir: &Path,
+    filename: &str,
+    staged: &Path,
+    excluded_upload: &str,
+) -> Result<(String, PathBuf), Response> {
+    loop {
+        let (name, rel) = state
+            .available_target(user, scope, root, dir, filename, excluded_upload)
+            .await?;
+        let destination = root.join(&rel);
+        // Hard-link publication is atomic and, unlike rename, never replaces an existing file.
+        match fs::hard_link(staged, &destination).await {
+            Ok(()) => {
+                if let Err(e) = fs::remove_file(staged).await {
+                    let _ = fs::remove_file(&destination).await;
+                    return Err(err_resp(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        format!("清理暂存文件失败: {e}"),
+                    ));
+                }
+                return Ok((name, rel));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => {
+                return Err(err_resp(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("发布文件失败（暂存和目标需支持同盘硬链接）: {e}"),
+                ))
+            }
+        }
+    }
+}
+
 impl DriveState {
+    async fn display_used_bytes(&self, user: &AuthUser) -> Result<u64, Response> {
+        let key = scope_lock_key(&user.storage_dir, "personal");
+        // Share the mutation lock so concurrent lists scan once and cannot repopulate
+        // a stale snapshot after a write has invalidated it.
+        let _guard = self.root_locks.lock(&key).await;
+        let root = self.resolve_scope_root(user, "personal", false).await?;
+        {
+            let mut entries = self.display_usage_cache.entries.lock().await;
+            entries.retain(|_, snapshot| snapshot.captured_at.elapsed() < DISPLAY_USAGE_TTL);
+            if let Some(snapshot) = entries.get(&key) {
+                return Ok(snapshot.bytes);
+            }
+        }
+        #[cfg(test)]
+        self.display_usage_cache
+            .scans
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let bytes = compute_dir_size(&root).await;
+        self.display_usage_cache.entries.lock().await.insert(
+            key,
+            UsageSnapshot {
+                captured_at: Instant::now(),
+                bytes,
+            },
+        );
+        Ok(bytes)
+    }
+
+    // Call while holding this scope's root lock, before the first filesystem write;
+    // a failed recursive operation may still have changed part of the directory.
+    async fn invalidate_display_usage(&self, user: &AuthUser, scope: &str) {
+        self.display_usage_cache
+            .entries
+            .lock()
+            .await
+            .remove(&scope_lock_key(&user.storage_dir, scope));
+    }
+
     async fn resolve_scope_root(
         &self,
         user: &AuthUser,
@@ -155,48 +501,91 @@ impl DriveState {
                         "公共资源区仅管理员可上传或修改，好友仅可浏览与下载",
                     ));
                 }
-                let root = self.storage_root.join("public");
-                fs::create_dir_all(&root).await.map_err(|e| {
-                    err_resp(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        format!("创建公共目录失败: {e}"),
-                    )
-                })?;
-                Ok(root)
+                ensure_safe_dir(&self.storage_root, Path::new("public")).await
             }
-            _ => {
-                let root = self.storage_root.join("users").join(&user.storage_dir);
-                fs::create_dir_all(&root).await.map_err(|e| {
-                    err_resp(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        format!("创建用户隔离目录失败: {e}"),
-                    )
-                })?;
-                // 确保 Applio 预留联动目录也初始化好
-                let _ = fs::create_dir_all(root.join("applio").join("audios")).await;
-                let _ = fs::create_dir_all(root.join("applio").join("models")).await;
-                let _ = fs::create_dir_all(root.join("applio").join("outputs")).await;
-                Ok(root)
+            "personal" => {
+                validate_filename(&user.storage_dir)?;
+                ensure_safe_dir(
+                    &self.storage_root,
+                    &Path::new("users").join(&user.storage_dir),
+                )
+                .await
             }
+            _ => Err(err_resp(StatusCode::BAD_REQUEST, "无效的存储区域")),
         }
     }
 
-    /// 向主服务上报当前用户的实时活动状态（用于管理员面板展示“谁在干什么”）
-    fn report_activity(&self, email: &str, task_desc: String) {
-        let client = self.http_client.clone();
-        let url = format!("{}/internal/activity", self.core_internal_url);
-        let email = email.to_string();
-        tokio::spawn(async move {
-            let _ = client
-                .post(&url)
-                .json(&serde_json::json!({
-                    "email": email,
-                    "service_id": "drive",
-                    "task": task_desc,
-                }))
-                .send()
-                .await;
-        });
+    async fn check_quota(
+        &self,
+        user: &AuthUser,
+        additional: u64,
+        excluded_upload: &str,
+    ) -> Result<(), Response> {
+        let root = self.resolve_scope_root(user, "personal", false).await?;
+        let used = compute_dir_size(&root).await;
+        let row = sqlx::query("SELECT COALESCE(SUM(total_size), 0) AS reserved FROM upload_sessions WHERE storage_dir = ? AND scope = 'personal' AND expires_at > ? AND upload_id != ?")
+            .bind(&user.storage_dir).bind(now_unix()).bind(excluded_upload)
+            .fetch_one(&self.db).await
+            .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        let reserved = row.get::<i64, _>("reserved").max(0) as u64;
+        let quota = user.quota_gb.saturating_mul(1024 * 1024 * 1024);
+        if used.saturating_add(reserved).saturating_add(additional) > quota {
+            return Err(err_resp(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "个人网盘空间不足（包含未完成上传的预留空间）",
+            ));
+        }
+        Ok(())
+    }
+
+    async fn available_target(
+        &self,
+        user: &AuthUser,
+        scope: &str,
+        root: &Path,
+        dir: &Path,
+        filename: &str,
+        excluded_upload: &str,
+    ) -> Result<(String, PathBuf), Response> {
+        validate_filename(filename)?;
+        let full_dir = ensure_safe_dir(root, dir).await?;
+        let reservations = sqlx::query("SELECT target_rel_path FROM upload_sessions WHERE scope = ? AND (? = 'public' OR storage_dir = ?) AND expires_at > ? AND upload_id != ?")
+            .bind(scope).bind(scope).bind(&user.storage_dir).bind(now_unix()).bind(excluded_upload)
+            .fetch_all(&self.db).await
+            .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        for suffix in 0..u64::MAX {
+            let name = numbered_filename(filename, suffix);
+            let rel = dir.join(&name);
+            let rel_text = rel.to_string_lossy().replace('\\', "/");
+            // Windows host binds may be case insensitive even when the service runs on Linux.
+            let reserved = reservations.iter().any(|r| {
+                r.get::<String, _>("target_rel_path")
+                    .eq_ignore_ascii_case(&rel_text)
+            });
+            match fs::symlink_metadata(full_dir.join(&name)).await {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound && !reserved => {
+                    return Ok((name, rel))
+                }
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+                }
+                _ => {}
+            }
+        }
+        Err(err_resp(StatusCode::CONFLICT, "无法分配可用文件名称"))
+    }
+
+    async fn revoke_path_shares(
+        &self,
+        user: &AuthUser,
+        scope: &str,
+        rel: &str,
+    ) -> Result<(), Response> {
+        sqlx::query("DELETE FROM share_links WHERE scope = ? AND (? = 'public' OR storage_dir = ?) AND (file_rel_path = ? OR substr(file_rel_path, 1, length(?) + 1) = ? || '/')")
+            .bind(scope).bind(scope).bind(&user.storage_dir).bind(rel).bind(rel).bind(rel)
+            .execute(&self.db).await
+            .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        Ok(())
     }
 }
 
@@ -207,7 +596,10 @@ async fn compute_dir_size(root: &Path) -> u64 {
     while let Some(dir) = stack.pop() {
         if let Ok(mut entries) = fs::read_dir(&dir).await {
             while let Ok(Some(entry)) = entries.next_entry().await {
-                if let Ok(meta) = entry.metadata().await {
+                if let Ok(meta) = fs::symlink_metadata(entry.path()).await {
+                    if is_link_or_reparse(&meta) {
+                        continue;
+                    }
                     if meta.is_dir() {
                         stack.push(entry.path());
                     } else if meta.is_file() {
@@ -273,23 +665,29 @@ async fn list_files(
     let user = extract_auth_user(&headers)?;
     let base_root = state.resolve_scope_root(&user, &q.scope, false).await?;
     let rel = sanitize_rel_path(&q.path)?;
-    let target_dir = base_root.join(&rel);
+    let target_dir = checked_path(&base_root, &rel).await?;
 
     if !target_dir.exists() {
         return Err(err_resp(StatusCode::NOT_FOUND, "目录不存在"));
     }
 
     let mut items = Vec::new();
-    let mut rd = fs::read_dir(&target_dir)
-        .await
-        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, format!("读取目录失败: {e}")))?;
+    let mut rd = fs::read_dir(&target_dir).await.map_err(|e| {
+        err_resp(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("读取目录失败: {e}"),
+        )
+    })?;
 
     while let Ok(Some(entry)) = rd.next_entry().await {
         let name = entry.file_name().to_string_lossy().to_string();
         if name.starts_with('.') || name.ends_with(".assembling") {
             continue;
         }
-        if let Ok(meta) = entry.metadata().await {
+        if let Ok(meta) = fs::symlink_metadata(entry.path()).await {
+            if is_link_or_reparse(&meta) {
+                continue;
+            }
             let item_rel = if rel.as_os_str().is_empty() {
                 name.clone()
             } else {
@@ -317,8 +715,7 @@ async fn list_files(
         _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
     });
 
-    let personal_root = state.resolve_scope_root(&user, "personal", false).await?;
-    let used_bytes = compute_dir_size(&personal_root).await;
+    let used_bytes = state.display_used_bytes(&user).await?;
     let quota_bytes = user.quota_gb.saturating_mul(1024 * 1024 * 1024);
 
     Ok(Json(ListFilesResponse {
@@ -343,15 +740,17 @@ async fn create_folder(
     Json(req): Json<MkdirRequest>,
 ) -> Result<Json<serde_json::Value>, Response> {
     let user = extract_auth_user(&headers)?;
+    let _guard = state
+        .root_locks
+        .lock(&scope_lock_key(&user.storage_dir, &req.scope))
+        .await;
     let base_root = state.resolve_scope_root(&user, &req.scope, true).await?;
     let rel = sanitize_rel_path(&req.path)?;
     if rel.as_os_str().is_empty() {
         return Err(err_resp(StatusCode::BAD_REQUEST, "文件夹路径不能为空"));
     }
-    let full = base_root.join(&rel);
-    fs::create_dir_all(&full)
-        .await
-        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, format!("创建文件夹失败: {e}")))?;
+    state.invalidate_display_usage(&user, &req.scope).await;
+    ensure_safe_dir(&base_root, &rel).await?;
 
     Ok(Json(serde_json::json!({ "ok": true })))
 }
@@ -369,26 +768,41 @@ async fn delete_item(
     Query(q): Query<DeleteQuery>,
 ) -> Result<Json<serde_json::Value>, Response> {
     let user = extract_auth_user(&headers)?;
+    let _guard = state
+        .root_locks
+        .lock(&scope_lock_key(&user.storage_dir, &q.scope))
+        .await;
     let base_root = state.resolve_scope_root(&user, &q.scope, true).await?;
     let rel = sanitize_rel_path(&q.path)?;
     if rel.as_os_str().is_empty() {
         return Err(err_resp(StatusCode::BAD_REQUEST, "不可删除根目录"));
     }
-    let full = base_root.join(&rel);
+    let full = checked_path(&base_root, &rel).await?;
     if !full.exists() {
         return Err(err_resp(StatusCode::NOT_FOUND, "目标文件或文件夹不存在"));
     }
+    // Revoke first so recreating a path can never revive an old public link.
+    state
+        .revoke_path_shares(&user, &q.scope, &rel.to_string_lossy().replace('\\', "/"))
+        .await?;
     let meta = fs::metadata(&full)
         .await
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    state.invalidate_display_usage(&user, &q.scope).await;
     if meta.is_dir() {
-        fs::remove_dir_all(&full)
-            .await
-            .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, format!("删除目录失败: {e}")))?;
+        fs::remove_dir_all(&full).await.map_err(|e| {
+            err_resp(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("删除目录失败: {e}"),
+            )
+        })?;
     } else {
-        fs::remove_file(&full)
-            .await
-            .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, format!("删除文件失败: {e}")))?;
+        fs::remove_file(&full).await.map_err(|e| {
+            err_resp(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("删除文件失败: {e}"),
+            )
+        })?;
     }
     Ok(Json(serde_json::json!({ "ok": true })))
 }
@@ -414,6 +828,8 @@ struct UploadInitResponse {
     chunk_size: u64,
     total_chunks: u32,
     uploaded_chunks: Vec<u32>,
+    filename: String,
+    rel_path: String,
 }
 
 async fn upload_init(
@@ -422,14 +838,16 @@ async fn upload_init(
     Json(req): Json<UploadInitRequest>,
 ) -> Result<Json<UploadInitResponse>, Response> {
     let user = extract_auth_user(&headers)?;
-    let _base_root = state.resolve_scope_root(&user, &req.scope, true).await?;
-
-    let clean_filename = Path::new(&req.filename)
-        .file_name()
-        .and_then(|n| n.to_str())
-        .filter(|s| !s.is_empty() && !s.contains(".."))
-        .ok_or_else(|| err_resp(StatusCode::BAD_REQUEST, "非法文件名"))?
-        .to_string();
+    let _root_guard = state
+        .root_locks
+        .lock(&scope_lock_key(&user.storage_dir, &req.scope))
+        .await;
+    let base_root = state.resolve_scope_root(&user, &req.scope, true).await?;
+    validate_filename(&req.filename)?;
+    let clean_filename = req.filename.clone();
+    if req.total_size > i64::MAX as u64 || state.chunk_size == 0 {
+        return Err(err_resp(StatusCode::BAD_REQUEST, "无效的文件或分片大小"));
+    }
 
     let dir_rel = sanitize_rel_path(&req.target_dir)?;
     let target_rel_path = if dir_rel.as_os_str().is_empty() {
@@ -441,23 +859,6 @@ async fn upload_init(
             clean_filename
         )
     };
-
-    // 检查用户配额
-    if req.scope != "public" {
-        let personal_root = state.resolve_scope_root(&user, "personal", false).await?;
-        let used = compute_dir_size(&personal_root).await;
-        let quota_bytes = user.quota_gb.saturating_mul(1024 * 1024 * 1024);
-        if used.saturating_add(req.total_size) > quota_bytes {
-            return Err(err_resp(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                format!(
-                    "个人网盘剩余空间不足（配额 {} GB，已用 {:.2} GB）",
-                    user.quota_gb,
-                    used as f64 / (1024.0 * 1024.0 * 1024.0)
-                ),
-            ));
-        }
-    }
 
     let normalized_sha = req.file_sha256.trim().to_ascii_lowercase();
     if normalized_sha.len() != 64 || !normalized_sha.chars().all(|c| c.is_ascii_hexdigit()) {
@@ -477,15 +878,58 @@ async fn upload_init(
         .as_bytes(),
     );
     let upload_id = hex::encode(id_hasher.finalize())[..24].to_string();
-
-    let chunk_size = state.chunk_size;
+    let _session_guard = state.session_locks.lock(&upload_id).await;
+    let now = now_unix();
+    let mut existing = sqlx::query("SELECT filename, target_rel_path, chunk_size, expires_at FROM upload_sessions WHERE upload_id = ?")
+        .bind(&upload_id).fetch_optional(&state.db).await
+        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    if existing
+        .as_ref()
+        .is_some_and(|r| r.get::<i64, _>("expires_at") <= now)
+    {
+        if let Ok(path) = checked_path(&state.chunks_dir, Path::new(&upload_id)).await {
+            let _ = fs::remove_dir_all(path).await;
+        }
+        sqlx::query("DELETE FROM upload_sessions WHERE upload_id = ?")
+            .bind(&upload_id)
+            .execute(&state.db)
+            .await
+            .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        existing = None;
+    }
+    if req.scope == "personal" {
+        state.check_quota(&user, req.total_size, &upload_id).await?;
+    }
+    let (clean_filename, target_rel_path) = if let Some(row) = &existing {
+        (
+            row.get::<String, _>("filename"),
+            row.get::<String, _>("target_rel_path"),
+        )
+    } else {
+        state.invalidate_display_usage(&user, &req.scope).await;
+        let (name, rel) = state
+            .available_target(
+                &user,
+                &req.scope,
+                &base_root,
+                &dir_rel,
+                &clean_filename,
+                &upload_id,
+            )
+            .await?;
+        (name, rel.to_string_lossy().replace('\\', "/"))
+    };
+    let chunk_size = existing
+        .as_ref()
+        .map(|r| r.get::<i64, _>("chunk_size") as u64)
+        .unwrap_or(state.chunk_size);
     let total_chunks = if req.total_size == 0 {
         1
     } else {
-        req.total_size.div_ceil(chunk_size) as u32
+        u32::try_from(req.total_size.div_ceil(chunk_size))
+            .map_err(|_| err_resp(StatusCode::PAYLOAD_TOO_LARGE, "文件分片数量超出限制"))?
     };
 
-    let now = now_unix();
     let expires_at = now + 24 * 3600;
 
     sqlx::query(
@@ -511,18 +955,20 @@ async fn upload_init(
     .bind(expires_at)
     .execute(&state.db)
     .await
-    .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, format!("保存上传会话失败: {e}")))?;
+    .map_err(|e| {
+        err_resp(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("保存上传会话失败: {e}"),
+        )
+    })?;
 
-    let session_chunk_dir = state.chunks_dir.join(&upload_id);
-    fs::create_dir_all(&session_chunk_dir)
-        .await
-        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let session_chunk_dir = ensure_safe_dir(&state.chunks_dir, Path::new(&upload_id)).await?;
 
     // 检查已上传成功的分片索引
     let mut uploaded_chunks = Vec::new();
     for idx in 0..total_chunks {
         let part_path = session_chunk_dir.join(format!("{idx}.part"));
-        if let Ok(meta) = fs::metadata(&part_path).await {
+        if let Ok(meta) = fs::symlink_metadata(&part_path).await {
             let expected_len = if idx + 1 == total_chunks {
                 let rem = req.total_size % chunk_size;
                 if rem == 0 && req.total_size > 0 {
@@ -533,27 +979,19 @@ async fn upload_init(
             } else {
                 chunk_size
             };
-            if meta.len() == expected_len {
+            if meta.is_file() && !is_link_or_reparse(&meta) && meta.len() == expected_len {
                 uploaded_chunks.push(idx);
             }
         }
     }
-
-    state.report_activity(
-        &user.email,
-        format!(
-            "准备上传文件 {} (已续传 {}/{} 分片)",
-            clean_filename,
-            uploaded_chunks.len(),
-            total_chunks
-        ),
-    );
 
     Ok(Json(UploadInitResponse {
         upload_id,
         chunk_size,
         total_chunks,
         uploaded_chunks,
+        filename: clean_filename,
+        rel_path: target_rel_path,
     }))
 }
 
@@ -564,11 +1002,15 @@ async fn upload_chunk(
     req: Request,
 ) -> Result<Json<serde_json::Value>, Response> {
     let user = extract_auth_user(&headers)?;
-
+    if upload_id.len() != 24 || !upload_id.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return Err(err_resp(StatusCode::BAD_REQUEST, "无效的上传会话编号"));
+    }
+    let _session_guard = state.session_locks.lock(&upload_id).await;
     let row = sqlx::query(
-        "SELECT user_email, filename, total_chunks, chunk_size FROM upload_sessions WHERE upload_id = ?",
+        "SELECT user_email, total_chunks, chunk_size, total_size FROM upload_sessions WHERE upload_id = ? AND expires_at > ?",
     )
     .bind(&upload_id)
+    .bind(now_unix())
     .fetch_optional(&state.db)
     .await
     .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
@@ -579,25 +1021,37 @@ async fn upload_chunk(
         return Err(err_resp(StatusCode::FORBIDDEN, "无权操作他人的上传会话"));
     }
 
-    let filename: String = row.get("filename");
     let total_chunks: i64 = row.get("total_chunks");
     let max_chunk_size: i64 = row.get("chunk_size");
+    let total_size: i64 = row.get("total_size");
 
     if chunk_index as i64 >= total_chunks {
         return Err(err_resp(StatusCode::BAD_REQUEST, "分片索引超出范围"));
     }
+    let expected_size = if chunk_index as i64 + 1 == total_chunks {
+        (total_size as u64).saturating_sub(chunk_index as u64 * max_chunk_size as u64)
+    } else {
+        max_chunk_size as u64
+    };
 
-    let session_chunk_dir = state.chunks_dir.join(&upload_id);
-    fs::create_dir_all(&session_chunk_dir)
-        .await
-        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let session_chunk_dir = ensure_safe_dir(&state.chunks_dir, Path::new(&upload_id)).await?;
 
-    let tmp_part_path = session_chunk_dir.join(format!("{chunk_index}.part.tmp"));
+    let tmp_part_path =
+        session_chunk_dir.join(format!("{chunk_index}.part-{}.tmp", rand::random::<u64>()));
     let final_part_path = session_chunk_dir.join(format!("{chunk_index}.part"));
 
-    let mut file = File::create(&tmp_part_path)
+    let _temp_guard = TempFileGuard(tmp_part_path.clone());
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp_part_path)
         .await
-        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, format!("创建分片失败: {e}")))?;
+        .map_err(|e| {
+            err_resp(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("创建分片失败: {e}"),
+            )
+        })?;
 
     let mut body_stream = req.into_body().into_data_stream();
     let mut written: u64 = 0;
@@ -606,28 +1060,36 @@ async fn upload_chunk(
         let bytes = chunk_res
             .map_err(|e| err_resp(StatusCode::BAD_REQUEST, format!("读取网络流中断: {e}")))?;
         written = written.saturating_add(bytes.len() as u64);
-        if written > (max_chunk_size as u64).saturating_add(1024 * 1024) {
+        if written > expected_size {
+            drop(file);
             let _ = fs::remove_file(&tmp_part_path).await;
-            return Err(err_resp(StatusCode::PAYLOAD_TOO_LARGE, "单个分片大小超出限制"));
+            return Err(err_resp(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "单个分片大小超出限制",
+            ));
         }
-        file.write_all(&bytes)
-            .await
-            .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, format!("写入分片失败: {e}")))?;
+        file.write_all(&bytes).await.map_err(|e| {
+            err_resp(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("写入分片失败: {e}"),
+            )
+        })?;
     }
     file.flush()
         .await
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     drop(file);
+    if written != expected_size {
+        let _ = fs::remove_file(&tmp_part_path).await;
+        return Err(err_resp(
+            StatusCode::BAD_REQUEST,
+            "分片长度与上传会话不一致",
+        ));
+    }
 
     fs::rename(&tmp_part_path, &final_part_path)
         .await
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-
-    let pct = ((chunk_index + 1) as f64 / (total_chunks.max(1) as f64) * 100.0).min(99.0);
-    state.report_activity(
-        &user.email,
-        format!("正在分片上传 {} ({:.0}%)", filename, pct),
-    );
 
     Ok(Json(serde_json::json!({
         "ok": true,
@@ -642,14 +1104,30 @@ async fn upload_complete(
     AxumPath(upload_id): AxumPath<String>,
 ) -> Result<Json<serde_json::Value>, Response> {
     let user = extract_auth_user(&headers)?;
+    if upload_id.len() != 24 || !upload_id.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return Err(err_resp(StatusCode::BAD_REQUEST, "无效的上传会话编号"));
+    }
+    let scope_row = sqlx::query("SELECT scope FROM upload_sessions WHERE upload_id = ?")
+        .bind(&upload_id)
+        .fetch_optional(&state.db)
+        .await
+        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "上传会话不存在"))?;
+    let scope: String = scope_row.get("scope");
+    let _root_guard = state
+        .root_locks
+        .lock(&scope_lock_key(&user.storage_dir, &scope))
+        .await;
+    let _session_guard = state.session_locks.lock(&upload_id).await;
 
     let row = sqlx::query(
         r#"
         SELECT user_email, scope, filename, target_rel_path, total_size, total_chunks, file_sha256
-        FROM upload_sessions WHERE upload_id = ?
+        FROM upload_sessions WHERE upload_id = ? AND expires_at > ?
         "#,
     )
     .bind(&upload_id)
+    .bind(now_unix())
     .fetch_optional(&state.db)
     .await
     .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
@@ -669,37 +1147,44 @@ async fn upload_complete(
 
     let base_root = state.resolve_scope_root(&user, &scope, true).await?;
     let rel = sanitize_rel_path(&target_rel_path)?;
-    let final_path = base_root.join(&rel);
-
-    if let Some(parent) = final_path.parent() {
-        fs::create_dir_all(parent)
-            .await
-            .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let dir = rel.parent().unwrap_or_else(|| Path::new(""));
+    state.invalidate_display_usage(&user, &scope).await;
+    let parent = ensure_safe_dir(&base_root, dir).await?;
+    if scope == "personal" {
+        state
+            .check_quota(&user, total_size as u64, &upload_id)
+            .await?;
     }
+    let assembling_path = parent.join(format!(
+        ".upload-{upload_id}-{}.assembling",
+        rand::random::<u64>()
+    ));
+    let _temp_guard = TempFileGuard(assembling_path.clone());
+    let session_chunk_dir = checked_path(&state.chunks_dir, Path::new(&upload_id)).await?;
 
-    let assembling_path = final_path.with_extension("assembling");
-    let session_chunk_dir = state.chunks_dir.join(&upload_id);
-
-    state.report_activity(
-        &user.email,
-        format!("正在合并分片并校验 SHA-256: {}", filename),
-    );
-
-    let mut out_file = File::create(&assembling_path)
+    let mut out_file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&assembling_path)
         .await
-        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, format!("创建目标文件失败: {e}")))?;
+        .map_err(|e| {
+            err_resp(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("创建目标文件失败: {e}"),
+            )
+        })?;
 
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; STREAM_BUF_SIZE];
     let mut merged_bytes: u64 = 0;
 
     for idx in 0..(total_chunks as u32) {
-        let part_path = session_chunk_dir.join(format!("{idx}.part"));
+        let part_path = checked_path(&session_chunk_dir, Path::new(&format!("{idx}.part"))).await?;
         if !part_path.exists() {
             let _ = fs::remove_file(&assembling_path).await;
-            return Err(err_resp(
+            return Err(i18n::error_code(
                 StatusCode::BAD_REQUEST,
-                format!("缺失分片 #{idx}，请继续上传剩余分片"),
+                "upload.chunk_missing", serde_json::json!({"index":idx}),
             ));
         }
         let mut part_file = File::open(&part_path)
@@ -732,29 +1217,30 @@ async fn upload_complete(
     if actual_sha256 != expected_sha256.to_ascii_lowercase() || merged_bytes != (total_size as u64)
     {
         let _ = fs::remove_file(&assembling_path).await;
-        return Err(err_resp(
+        return Err(i18n::error_code(
             StatusCode::BAD_REQUEST,
-            format!(
-                "文件 SHA-256 完整性校验失败！预期: {}, 实际: {}",
-                expected_sha256, actual_sha256
-            ),
+            "upload.hash_mismatch", serde_json::json!({"expected":expected_sha256,"actual":actual_sha256}),
         ));
     }
 
-    fs::rename(&assembling_path, &final_path)
-        .await
-        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, format!("落盘重命名失败: {e}")))?;
+    let (filename, final_rel) = publish_staged(
+        &state,
+        &user,
+        &scope,
+        &base_root,
+        dir,
+        &filename,
+        &assembling_path,
+        &upload_id,
+    )
+    .await?;
+    let target_rel_path = final_rel.to_string_lossy().replace('\\', "/");
 
     let _ = fs::remove_dir_all(&session_chunk_dir).await;
     let _ = sqlx::query("DELETE FROM upload_sessions WHERE upload_id = ?")
         .bind(&upload_id)
         .execute(&state.db)
         .await;
-
-    state.report_activity(
-        &user.email,
-        format!("已完成上传并校验通过: {}", filename),
-    );
 
     Ok(Json(serde_json::json!({
         "ok": true,
@@ -826,6 +1312,37 @@ fn guess_mime_type(filename: &str) -> &'static str {
     }
 }
 
+fn parse_single_range(raw: &str, total: u64) -> Result<Option<(u64, u64)>, ()> {
+    let Some(raw) = raw.strip_prefix("bytes=") else {
+        return Ok(None);
+    };
+    // Multi-range responses require multipart framing; ignore those ranges as HTTP permits.
+    if raw.contains(',') {
+        return Ok(None);
+    }
+    let (first, last) = raw.split_once('-').ok_or(())?;
+    if total == 0 {
+        return Err(());
+    }
+    if first.is_empty() {
+        let suffix = last.parse::<u64>().map_err(|_| ())?;
+        if suffix == 0 {
+            return Err(());
+        }
+        return Ok(Some((total.saturating_sub(suffix), total - 1)));
+    }
+    let start = first.parse::<u64>().map_err(|_| ())?;
+    let end = if last.is_empty() {
+        total - 1
+    } else {
+        last.parse::<u64>().map_err(|_| ())?.min(total - 1)
+    };
+    if start >= total || start > end {
+        return Err(());
+    }
+    Ok(Some((start, end)))
+}
+
 async fn stream_file_with_range(
     file_path: &Path,
     download_name: &str,
@@ -852,48 +1369,43 @@ async fn stream_file_with_range(
         "application/octet-stream"
     };
 
-    // 解析 HTTP Range: bytes=start-end
     if let Some(range_val) = headers.get(header::RANGE).and_then(|v| v.to_str().ok()) {
-        if let Some(bytes_range) = range_val.strip_prefix("bytes=") {
-            let parts: Vec<&str> = bytes_range.split('-').collect();
-            if parts.len() == 2 {
-                let start = parts[0].parse::<u64>().unwrap_or(0);
-                let end = if parts[1].is_empty() {
-                    total_size.saturating_sub(1)
-                } else {
-                    parts[1]
-                        .parse::<u64>()
-                        .unwrap_or(total_size.saturating_sub(1))
-                        .min(total_size.saturating_sub(1))
-                };
+        match parse_single_range(range_val, total_size) {
+            Ok(Some((start, end))) => {
+                let length = end - start + 1;
+                let mut file = File::open(file_path)
+                    .await
+                    .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+                file.seek(SeekFrom::Start(start))
+                    .await
+                    .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
-                if start < total_size && start <= end {
-                    let length = end - start + 1;
-                    let mut file = File::open(file_path)
-                        .await
-                        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-                    file.seek(SeekFrom::Start(start))
-                        .await
-                        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+                let limited = file.take(length);
+                let stream = ReaderStream::with_capacity(limited, STREAM_BUF_SIZE);
+                let body = Body::from_stream(stream);
 
-                    let limited = file.take(length);
-                    let stream = ReaderStream::with_capacity(limited, STREAM_BUF_SIZE);
-                    let body = Body::from_stream(stream);
-
-                    let resp = Response::builder()
-                        .status(StatusCode::PARTIAL_CONTENT)
-                        .header(header::CONTENT_TYPE, content_type)
-                        .header(header::ACCEPT_RANGES, "bytes")
-                        .header(
-                            header::CONTENT_RANGE,
-                            format!("bytes {start}-{end}/{total_size}"),
-                        )
-                        .header(header::CONTENT_LENGTH, length.to_string())
-                        .header(header::CONTENT_DISPOSITION, content_disposition)
-                        .body(body)
-                        .unwrap();
-                    return Ok(resp);
-                }
+                let resp = Response::builder()
+                    .status(StatusCode::PARTIAL_CONTENT)
+                    .header(header::CONTENT_TYPE, content_type)
+                    .header(header::ACCEPT_RANGES, "bytes")
+                    .header(
+                        header::CONTENT_RANGE,
+                        format!("bytes {start}-{end}/{total_size}"),
+                    )
+                    .header(header::CONTENT_LENGTH, length.to_string())
+                    .header(header::CONTENT_DISPOSITION, content_disposition)
+                    .body(body)
+                    .unwrap();
+                return Ok(resp);
+            }
+            Ok(None) => {}
+            Err(()) => {
+                return Err(Response::builder()
+                    .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                    .header(header::CONTENT_RANGE, format!("bytes */{total_size}"))
+                    .header(header::ACCEPT_RANGES, "bytes")
+                    .body(Body::empty())
+                    .unwrap())
             }
         }
     }
@@ -933,7 +1445,7 @@ async fn download_file(
     let user = extract_auth_user(&headers)?;
     let base_root = state.resolve_scope_root(&user, &q.scope, false).await?;
     let rel = sanitize_rel_path(&q.path)?;
-    let full = base_root.join(&rel);
+    let full = checked_path(&base_root, &rel).await?;
     let filename = full
         .file_name()
         .and_then(|n| n.to_str())
@@ -941,10 +1453,6 @@ async fn download_file(
         .to_string();
 
     let is_inline = q.inline.unwrap_or(0) == 1;
-    if !is_inline {
-        state.report_activity(&user.email, format!("正在下载文件: {}", filename));
-    }
-
     stream_file_with_range(&full, &filename, &headers, is_inline).await
 }
 
@@ -962,33 +1470,39 @@ async fn rename_item(
     Json(req): Json<RenameItemRequest>,
 ) -> Result<Json<serde_json::Value>, Response> {
     let user = extract_auth_user(&headers)?;
+    let _guard = state
+        .root_locks
+        .lock(&scope_lock_key(&user.storage_dir, &req.scope))
+        .await;
     let base_root = state.resolve_scope_root(&user, &req.scope, true).await?;
     let rel = sanitize_rel_path(&req.path)?;
     if rel.as_os_str().is_empty() {
         return Err(err_resp(StatusCode::BAD_REQUEST, "不能重命名根目录"));
     }
     let clean_new = req.new_name.trim();
-    if clean_new.is_empty()
-        || clean_new.contains('/')
-        || clean_new.contains('\\')
-        || clean_new.contains("..")
-    {
-        return Err(err_resp(StatusCode::BAD_REQUEST, "新名称包含非法字符"));
-    }
+    validate_filename(clean_new)?;
 
-    let src = base_root.join(&rel);
+    let src = checked_path(&base_root, &rel).await?;
     if !src.exists() {
         return Err(err_resp(StatusCode::NOT_FOUND, "原文件或目录不存在"));
     }
     let parent = src.parent().unwrap_or(&base_root);
     let dst = parent.join(clean_new);
-    if dst.exists() {
+    if fs::symlink_metadata(&dst).await.is_ok() {
         return Err(err_resp(StatusCode::CONFLICT, "同名文件或目录已存在"));
     }
 
-    fs::rename(&src, &dst)
-        .await
-        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, format!("重命名失败: {e}")))?;
+    state
+        .revoke_path_shares(&user, &req.scope, &rel.to_string_lossy().replace('\\', "/"))
+        .await?;
+
+    state.invalidate_display_usage(&user, &req.scope).await;
+    fs::rename(&src, &dst).await.map_err(|e| {
+        err_resp(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("重命名失败: {e}"),
+        )
+    })?;
 
     Ok(Json(serde_json::json!({ "ok": true })))
 }
@@ -1007,13 +1521,24 @@ async fn copy_to_personal_dir(
     Json(req): Json<CopyItemRequest>,
 ) -> Result<Json<serde_json::Value>, Response> {
     let user = extract_auth_user(&headers)?;
-    let src_root = state.resolve_scope_root(&user, &req.src_scope, false).await?;
+    let dst_key = scope_lock_key(&user.storage_dir, "personal");
+    let src_key = scope_lock_key(&user.storage_dir, &req.src_scope);
+    let mut keys = vec![dst_key, src_key];
+    keys.sort();
+    keys.dedup();
+    let mut _guards = Vec::new();
+    for key in keys {
+        _guards.push(state.root_locks.lock(&key).await);
+    }
+    let src_root = state
+        .resolve_scope_root(&user, &req.src_scope, false)
+        .await?;
     let dst_root = state.resolve_scope_root(&user, "personal", true).await?;
 
     let src_rel = sanitize_rel_path(&req.src_path)?;
     let dst_dir_rel = sanitize_rel_path(&req.target_dir)?;
 
-    let src_full = src_root.join(&src_rel);
+    let src_full = checked_path(&src_root, &src_rel).await?;
     if !src_full.is_file() {
         return Err(err_resp(StatusCode::BAD_REQUEST, "仅支持复制单个文件"));
     }
@@ -1022,31 +1547,110 @@ async fn copy_to_personal_dir(
         .and_then(|n| n.to_str())
         .ok_or_else(|| err_resp(StatusCode::BAD_REQUEST, "无效文件名"))?;
 
-    let dst_dir_full = dst_root.join(&dst_dir_rel);
-    fs::create_dir_all(&dst_dir_full)
+    let size = fs::metadata(&src_full)
+        .await
+        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .len();
+    state.check_quota(&user, size, "").await?;
+    state.invalidate_display_usage(&user, "personal").await;
+    let dst_dir_full = ensure_safe_dir(&dst_root, &dst_dir_rel).await?;
+    let staged = dst_dir_full.join(format!(".copy-{}.assembling", rand::random::<u64>()));
+    let _temp_guard = TempFileGuard(staged.clone());
+    fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&staged)
         .await
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-
-    let dst_full = dst_dir_full.join(fname);
-    fs::copy(&src_full, &dst_full)
-        .await
-        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, format!("复制文件失败: {e}")))?;
-
-    let out_rel = if dst_dir_rel.as_os_str().is_empty() {
-        fname.to_string()
-    } else {
-        format!(
-            "{}/{}",
-            dst_dir_rel.to_string_lossy().replace('\\', "/"),
-            fname
+    fs::copy(&src_full, &staged).await.map_err(|e| {
+        err_resp(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("复制文件失败: {e}"),
         )
-    };
+    })?;
+    let (filename, rel) = publish_staged(
+        &state,
+        &user,
+        "personal",
+        &dst_root,
+        &dst_dir_rel,
+        fname,
+        &staged,
+        "",
+    )
+    .await?;
+    let out_rel = rel.to_string_lossy().replace('\\', "/");
 
-    Ok(Json(serde_json::json!({
+    Ok(Json(crate::i18n::localize_message_body(serde_json::json!({
         "ok": true,
         "rel_path": out_rel,
+        "filename": filename,
+        "size": size,
         "message": format!("已复制到个人网盘: {}", out_rel)
-    })))
+    }))))
+}
+
+#[derive(Deserialize)]
+struct CommitStagedRequest {
+    staged_rel_path: String,
+    target_dir: String,
+    filename: String,
+    #[serde(default = "default_scope")]
+    scope: String,
+}
+
+async fn commit_staged_file(
+    State(state): State<Arc<DriveState>>,
+    headers: HeaderMap,
+    Json(req): Json<CommitStagedRequest>,
+) -> Result<Json<serde_json::Value>, Response> {
+    let user = extract_auth_user(&headers)?;
+    if req.scope != "personal" {
+        return Err(err_resp(
+            StatusCode::BAD_REQUEST,
+            "任务产物仅可保存到个人目录",
+        ));
+    }
+    validate_filename(&req.filename)?;
+    let staged_rel = sanitize_rel_path(&req.staged_rel_path)?;
+    if !staged_rel.starts_with("jobs_tmp") || staged_rel.components().count() < 3 {
+        return Err(err_resp(StatusCode::BAD_REQUEST, "无效的任务暂存路径"));
+    }
+    let dir = sanitize_rel_path(&req.target_dir)?;
+    if !dir.starts_with("downloads") && !dir.starts_with("applio") {
+        return Err(err_resp(StatusCode::BAD_REQUEST, "无效的任务输出目录"));
+    }
+    let _guard = state
+        .root_locks
+        .lock(&scope_lock_key(&user.storage_dir, "personal"))
+        .await;
+    let staged = checked_path(&state.storage_root, &staged_rel).await?;
+    let meta = fs::symlink_metadata(&staged)
+        .await
+        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    if !meta.is_file() || is_link_or_reparse(&meta) {
+        return Err(err_resp(
+            StatusCode::BAD_REQUEST,
+            "任务暂存文件必须是普通文件",
+        ));
+    }
+    state.check_quota(&user, meta.len(), "").await?;
+    let root = state.resolve_scope_root(&user, "personal", true).await?;
+    state.invalidate_display_usage(&user, "personal").await;
+    let (filename, rel) = publish_staged(
+        &state,
+        &user,
+        "personal",
+        &root,
+        &dir,
+        &req.filename,
+        &staged,
+        "",
+    )
+    .await?;
+    Ok(Json(
+        serde_json::json!({"ok": true, "filename": filename, "rel_path": rel.to_string_lossy().replace('\\', "/"), "size": meta.len()}),
+    ))
 }
 
 // ============================================================================
@@ -1086,9 +1690,13 @@ async fn create_share_link(
     Json(req): Json<CreateShareRequest>,
 ) -> Result<Json<ShareItem>, Response> {
     let user = extract_auth_user(&headers)?;
+    let _guard = state
+        .root_locks
+        .lock(&scope_lock_key(&user.storage_dir, &req.scope))
+        .await;
     let base_root = state.resolve_scope_root(&user, &req.scope, false).await?;
     let rel = sanitize_rel_path(&req.path)?;
-    let full = base_root.join(&rel);
+    let full = checked_path(&base_root, &rel).await?;
 
     let meta = fs::metadata(&full)
         .await
@@ -1097,7 +1705,9 @@ async fn create_share_link(
         return Err(err_resp(StatusCode::BAD_REQUEST, "仅支持分享单个文件"));
     }
 
-    let days = req.expires_in_days.clamp(1, state.max_share_days);
+    let days = req
+        .expires_in_days
+        .clamp(1, state.max_share_days.clamp(1, 7));
     let now = now_unix();
     let expires_at = now + (days as i64) * 86400;
 
@@ -1107,9 +1717,22 @@ async fn create_share_link(
         .unwrap_or("file")
         .to_string();
 
-    let file_sha256 = compute_file_sha256(&full)
+    let file_sha256 = compute_file_sha256(&full).await.map_err(|e| {
+        err_resp(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("计算文件校验值失败: {e}"),
+        )
+    })?;
+    let version = file_version(&meta);
+    let after = fs::metadata(&full)
         .await
-        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, format!("计算文件校验值失败: {e}")))?;
+        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    if version != file_version(&after) {
+        return Err(err_resp(
+            StatusCode::CONFLICT,
+            "文件正在变化，请稍后创建分享",
+        ));
+    }
 
     let token: String = rand::thread_rng()
         .sample_iter(&Alphanumeric)
@@ -1123,8 +1746,8 @@ async fn create_share_link(
         r#"
         INSERT INTO share_links (
             token, owner_email, scope, storage_dir, file_rel_path,
-            filename, file_size, file_sha256, download_count, created_at, expires_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+            filename, file_size, file_sha256, download_count, created_at, expires_at, file_version
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
         "#,
     )
     .bind(&token)
@@ -1137,14 +1760,15 @@ async fn create_share_link(
     .bind(&file_sha256)
     .bind(now)
     .bind(expires_at)
+    .bind(version)
     .execute(&state.db)
     .await
-    .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, format!("创建分享链接失败: {e}")))?;
-
-    state.report_activity(
-        &user.email,
-        format!("创建了公开分享链接: {} ({}天有效)", filename, days),
-    );
+    .map_err(|e| {
+        err_resp(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("创建分享链接失败: {e}"),
+        )
+    })?;
 
     Ok(Json(ShareItem {
         token,
@@ -1227,22 +1851,85 @@ async fn delete_share_link(
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
+async fn validated_share(
+    state: &DriveState,
+    token: &str,
+) -> Result<(SqliteRow, PathBuf, OwnedMutexGuard<()>), Response> {
+    let row = sqlx::query("SELECT token, owner_email, scope, storage_dir, filename, file_rel_path, file_size, file_sha256, download_count, created_at, expires_at, file_version FROM share_links WHERE token = ?")
+        .bind(token).fetch_optional(&state.db).await
+        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "分享链接不存在或已被取消"))?;
+    let scope: String = row.get("scope");
+    let storage_dir: String = row.get("storage_dir");
+    let guard = state
+        .root_locks
+        .lock(&scope_lock_key(&storage_dir, &scope))
+        .await;
+    let expires_at: i64 = row.get("expires_at");
+    let path_result = async {
+        if now_unix() >= expires_at { return Err(err_resp(StatusCode::GONE, "分享链接已过期")); }
+        let base_rel = match scope.as_str() {
+            "public" => PathBuf::from("public"),
+            "personal" => { validate_filename(&storage_dir)?; Path::new("users").join(&storage_dir) },
+            _ => return Err(err_resp(StatusCode::GONE, "无效的分享目录")),
+        };
+        let base = checked_path(&state.storage_root, &base_rel).await?;
+        let rel: String = row.get("file_rel_path");
+        let full = checked_path(&base, &sanitize_rel_path(&rel)?).await?;
+        let meta = fs::metadata(&full).await
+            .map_err(|_| err_resp(StatusCode::GONE, "分享文件已不存在"))?;
+        if !meta.is_file() || meta.len() != row.get::<i64, _>("file_size") as u64 {
+            return Err(err_resp(StatusCode::GONE, "分享文件已被替换"));
+        }
+        let version = file_version(&meta);
+        match row.get::<Option<String>, _>("file_version") {
+            Some(saved) if saved != version => return Err(err_resp(StatusCode::GONE, "分享文件已被替换或修改")),
+            Some(_) => {}
+            None => {
+                // Old databases have only a checksum; verify it before adopting a version.
+                let hash = compute_file_sha256(&full).await
+                    .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+                let after = fs::metadata(&full).await
+                    .map_err(|_| err_resp(StatusCode::GONE, "分享文件已不存在"))?;
+                if hash != row.get::<String, _>("file_sha256") || file_version(&after) != version {
+                    return Err(err_resp(StatusCode::GONE, "原分享文件已变化"));
+                }
+                sqlx::query("UPDATE share_links SET file_version = ? WHERE token = ? AND file_version IS NULL")
+                    .bind(&version).bind(token).execute(&state.db).await
+                    .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+            }
+        }
+        Ok(full)
+    }.await;
+    match path_result {
+        Ok(full) => Ok((row, full, guard)),
+        Err(resp) if resp.status().is_server_error() => Err(resp),
+        Err(_) => {
+            sqlx::query("DELETE FROM share_links WHERE token = ?")
+                .bind(token)
+                .execute(&state.db)
+                .await
+                .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+            Err(err_resp(
+                StatusCode::GONE,
+                "分享已失效：文件已变化、移除或链接已过期",
+            ))
+        }
+    }
+}
+
 async fn public_share_info(
     State(state): State<Arc<DriveState>>,
     AxumPath(token): AxumPath<String>,
 ) -> Result<Json<ShareItem>, Response> {
-    let row = sqlx::query(
-        "SELECT token, owner_email, scope, filename, file_rel_path, file_size, file_sha256, download_count, created_at, expires_at FROM share_links WHERE token = ?",
-    )
-    .bind(&token)
-    .fetch_optional(&state.db)
-    .await
-    .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
-    .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "分享链接不存在或已被取消"))?;
+    let (row, _full, _guard) = validated_share(&state, &token).await?;
 
     let expires_at: i64 = row.get("expires_at");
     if now_unix() > expires_at {
-        return Err(err_resp(StatusCode::GONE, "该分享链接已超过有效期（最长 7 天）"));
+        return Err(err_resp(
+            StatusCode::GONE,
+            "该分享链接已超过有效期（最长 7 天）",
+        ));
     }
 
     Ok(Json(ShareItem {
@@ -1264,35 +1951,14 @@ async fn public_share_download(
     headers: HeaderMap,
     AxumPath(token): AxumPath<String>,
 ) -> Result<Response, Response> {
-    let row = sqlx::query(
-        "SELECT scope, storage_dir, file_rel_path, filename, expires_at FROM share_links WHERE token = ?",
-    )
-    .bind(&token)
-    .fetch_optional(&state.db)
-    .await
-    .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
-    .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "分享链接不存在"))?;
+    let (row, full, _guard) = validated_share(&state, &token).await?;
 
     let expires_at: i64 = row.get("expires_at");
     if now_unix() > expires_at {
         return Err(err_resp(StatusCode::GONE, "该分享链接已过期"));
     }
 
-    let scope: String = row.get("scope");
-    let storage_dir: String = row.get("storage_dir");
-    let file_rel_path: String = row.get("file_rel_path");
     let filename: String = row.get("filename");
-
-    let rel = sanitize_rel_path(&file_rel_path)?;
-    let full = if scope == "public" {
-        state.storage_root.join("public").join(&rel)
-    } else {
-        state
-            .storage_root
-            .join("users")
-            .join(&storage_dir)
-            .join(&rel)
-    };
 
     // 仅在非 Range 或 Range 起始为 0 时累加下载次数
     let is_initial_request = headers
@@ -1301,17 +1967,21 @@ async fn public_share_download(
         .map(|s| s.starts_with("bytes=0-"))
         .unwrap_or(true);
     if is_initial_request {
-        let _ = sqlx::query("UPDATE share_links SET download_count = download_count + 1 WHERE token = ?")
-            .bind(&token)
-            .execute(&state.db)
-            .await;
+        let _ = sqlx::query(
+            "UPDATE share_links SET download_count = download_count + 1 WHERE token = ?",
+        )
+        .bind(&token)
+        .execute(&state.db)
+        .await;
     }
 
     stream_file_with_range(&full, &filename, &headers, false).await
 }
 
 async fn init_drive_db(pool: &SqlitePool) -> Result<(), sqlx::Error> {
-    sqlx::query("PRAGMA journal_mode = WAL;").execute(pool).await?;
+    sqlx::query("PRAGMA journal_mode = WAL;")
+        .execute(pool)
+        .await?;
     sqlx::query(
         r#"
         CREATE TABLE IF NOT EXISTS upload_sessions (
@@ -1344,6 +2014,7 @@ async fn init_drive_db(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             filename TEXT NOT NULL,
             file_size INTEGER NOT NULL,
             file_sha256 TEXT NOT NULL,
+            file_version TEXT,
             download_count INTEGER NOT NULL DEFAULT 0,
             created_at INTEGER NOT NULL,
             expires_at INTEGER NOT NULL
@@ -1353,37 +2024,172 @@ async fn init_drive_db(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     .execute(pool)
     .await?;
 
+    let columns = sqlx::query("PRAGMA table_info(share_links)")
+        .fetch_all(pool)
+        .await?;
+    if !columns
+        .iter()
+        .any(|row| row.get::<String, _>("name") == "file_version")
+    {
+        sqlx::query("ALTER TABLE share_links ADD COLUMN file_version TEXT")
+            .execute(pool)
+            .await?;
+    }
+
     Ok(())
+}
+
+async fn cleanup_expired(state: &DriveState) -> Result<(), sqlx::Error> {
+    let now = now_unix();
+    let rows = sqlx::query("SELECT upload_id FROM upload_sessions WHERE expires_at <= ?")
+        .bind(now)
+        .fetch_all(&state.db)
+        .await?;
+    for row in rows {
+        let id: String = row.get("upload_id");
+        let _guard = state.session_locks.lock(&id).await;
+        let result =
+            sqlx::query("DELETE FROM upload_sessions WHERE upload_id = ? AND expires_at <= ?")
+                .bind(&id)
+                .bind(now)
+                .execute(&state.db)
+                .await?;
+        if result.rows_affected() > 0 && id.len() == 24 && id.bytes().all(|c| c.is_ascii_hexdigit())
+        {
+            if let Ok(path) = checked_path(&state.chunks_dir, Path::new(&id)).await {
+                let _ = fs::remove_dir_all(path).await;
+            }
+        }
+    }
+    sqlx::query("DELETE FROM share_links WHERE expires_at <= ?")
+        .bind(now)
+        .execute(&state.db)
+        .await?;
+    Ok(())
+}
+
+fn drive_router(state: Arc<DriveState>) -> Router {
+    Router::new()
+        .route(
+            "/api/drive/health",
+            get(|| async { Json(serde_json::json!({"status": "ok", "service": "drive"})) }),
+        )
+        .route("/api/drive/files", get(list_files))
+        .route("/api/drive/mkdir", post(create_folder))
+        .route("/api/drive/rename", post(rename_item))
+        .route("/api/drive/copy", post(copy_to_personal_dir))
+        .route("/api/drive/internal/commit", post(commit_staged_file))
+        .route("/api/drive/item", delete(delete_item))
+        .route("/api/drive/upload/init", post(upload_init))
+        .route(
+            "/api/drive/upload/chunk/:upload_id/:chunk_index",
+            put(upload_chunk),
+        )
+        .route(
+            "/api/drive/upload/complete/:upload_id",
+            post(upload_complete),
+        )
+        .route("/api/drive/download", get(download_file))
+        .route(
+            "/api/drive/shares",
+            get(list_my_shares).post(create_share_link),
+        )
+        .route("/api/drive/shares/:token", delete(delete_share_link))
+        .route("/api/public/share/:token/info", get(public_share_info))
+        .route(
+            "/api/public/share/:token/download",
+            get(public_share_download),
+        )
+        .layer(CorsLayer::permissive())
+        .layer(axum::middleware::from_fn(i18n::internal_middleware))
+        .with_state(state)
 }
 
 #[tokio::main]
 async fn main() {
-    let _ = dotenvy::dotenv();
+    let project = project_root();
+    verify_existing_chain(&project)
+        .await
+        .expect("Project root cannot contain links");
+    std::env::set_current_dir(&project).expect("Failed to enter project directory");
+    let env_file = project.join(".env");
+    if env_file.exists() {
+        verify_existing_chain(&env_file)
+            .await
+            .expect(".env must be a regular project file");
+        dotenvy::from_path(&env_file).expect("Failed to load project .env");
+    }
     tracing_subscriber::fmt()
         .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "info".into()),
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
         .init();
 
-    let storage_root = PathBuf::from(
-        std::env::var("STORAGE_ROOT_PATH").unwrap_or_else(|_| "./storage".to_string()),
-    );
-    let data_dir = PathBuf::from(
-        std::env::var("DRIVE_DATA_DIR").unwrap_or_else(|_| "./services/drive/data".to_string()),
-    );
-    let chunks_dir = data_dir.join("chunks_tmp");
-    std::fs::create_dir_all(&storage_root).expect("Failed to create storage root");
-    std::fs::create_dir_all(&chunks_dir).expect("Failed to create drive chunks dir");
+    let storage_root = anchored_path(
+        &project,
+        &PathBuf::from(
+            std::env::var("STORAGE_ROOT_PATH").unwrap_or_else(|_| "./storage".to_string()),
+        ),
+    )
+    .expect("Storage must stay within project");
+    let data_dir = anchored_path(
+        &project,
+        &PathBuf::from(
+            std::env::var("DRIVE_DATA_DIR").unwrap_or_else(|_| "./services/drive/data".to_string()),
+        ),
+    )
+    .expect("Drive data must stay within project");
+    let storage_root = ensure_safe_dir(&project, storage_root.strip_prefix(&project).unwrap())
+        .await
+        .expect("Failed to create safe storage root");
+    let data_dir = ensure_safe_dir(&project, data_dir.strip_prefix(&project).unwrap())
+        .await
+        .expect("Failed to create safe drive data directory");
+    let chunks_dir = ensure_safe_dir(&data_dir, Path::new("chunks_tmp"))
+        .await
+        .expect("Failed to create chunks directory");
+    let temp_dir = ensure_safe_dir(&data_dir, Path::new("tmp"))
+        .await
+        .expect("Failed to create drive temp directory");
+    for name in ["TMPDIR", "TMP", "TEMP", "SQLITE_TMPDIR"] {
+        std::env::set_var(name, &temp_dir);
+    }
 
     let db_url = std::env::var("DRIVE_DATABASE_URL").unwrap_or_else(|_| {
         let db_file = data_dir.join("drive.db");
-        format!("sqlite://{}?mode=rwc", db_file.to_string_lossy().replace('\\', "/"))
+        format!(
+            "sqlite://{}?mode=rwc",
+            db_file.to_string_lossy().replace('\\', "/")
+        )
     });
 
+    let options = SqliteConnectOptions::from_str(&db_url).expect("Invalid DRIVE_DATABASE_URL");
+    let db_file =
+        anchored_path(&project, options.get_filename()).expect("Database must stay within project");
+    let parent = db_file
+        .parent()
+        .expect("Database requires a parent directory");
+    ensure_safe_dir(&project, parent.strip_prefix(&project).unwrap())
+        .await
+        .expect("Unsafe database directory");
+    if fs::symlink_metadata(&db_file).await.is_ok() {
+        verify_existing_chain(&db_file)
+            .await
+            .expect("Unsafe database file");
+    }
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let mut name = db_file.as_os_str().to_os_string();
+        name.push(suffix);
+        let side_file = PathBuf::from(name);
+        if fs::symlink_metadata(&side_file).await.is_ok() {
+            verify_existing_chain(&side_file)
+                .await
+                .expect("Unsafe SQLite side file");
+        }
+    }
     let pool = SqlitePoolOptions::new()
         .max_connections(8)
-        .connect(&db_url)
+        .connect_with(options.filename(db_file))
         .await
         .expect("Failed to connect to drive.db");
 
@@ -1392,20 +2198,19 @@ async fn main() {
     let chunk_size = std::env::var("UPLOAD_CHUNK_SIZE_BYTES")
         .ok()
         .and_then(|s| s.parse::<u64>().ok())
+        .filter(|size| *size > 0)
         .unwrap_or(8 * 1024 * 1024);
 
     let max_share_days = std::env::var("MAX_SHARE_LINK_DAYS")
         .ok()
         .and_then(|s| s.parse::<u64>().ok())
-        .unwrap_or(7);
+        .unwrap_or(7)
+        .clamp(1, 7);
 
     let port = std::env::var("DRIVE_INTERNAL_PORT")
         .ok()
         .and_then(|s| s.parse::<u16>().ok())
         .unwrap_or(3001);
-
-    let core_internal_url = std::env::var("CORE_INTERNAL_URL")
-        .unwrap_or_else(|_| "http://127.0.0.1:21021".to_string());
 
     let state = Arc::new(DriveState {
         db: pool,
@@ -1413,8 +2218,9 @@ async fn main() {
         chunks_dir,
         chunk_size,
         max_share_days,
-        core_internal_url,
-        http_client: reqwest::Client::new(),
+        root_locks: Arc::new(KeyedLocks::default()),
+        session_locks: Arc::new(KeyedLocks::default()),
+        display_usage_cache: Arc::new(DisplayUsageCache::default()),
     });
 
     // 后台定时清理过期未完成的分片与过期分享记录
@@ -1423,46 +2229,1139 @@ async fn main() {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(1800));
         loop {
             interval.tick().await;
-            let now = now_unix();
-            if let Ok(rows) = sqlx::query("SELECT upload_id FROM upload_sessions WHERE expires_at < ?")
-                .bind(now)
-                .fetch_all(&clean_state.db)
-                .await
-            {
-                for r in rows {
-                    let uid: String = r.get("upload_id");
-                    let _ = fs::remove_dir_all(clean_state.chunks_dir.join(&uid)).await;
-                }
+            if let Err(e) = cleanup_expired(&clean_state).await {
+                error!("drive cleanup failed: {e}");
             }
-            let _ = sqlx::query("DELETE FROM upload_sessions WHERE expires_at < ?")
-                .bind(now)
-                .execute(&clean_state.db)
-                .await;
         }
     });
 
-    let app = Router::new()
-        .route("/api/drive/health", get(|| async { Json(serde_json::json!({"status": "ok", "service": "drive"})) }))
-        .route("/api/drive/files", get(list_files))
-        .route("/api/drive/mkdir", post(create_folder))
-        .route("/api/drive/rename", post(rename_item))
-        .route("/api/drive/copy", post(copy_to_personal_dir))
-        .route("/api/drive/item", delete(delete_item))
-        .route("/api/drive/upload/init", post(upload_init))
-        .route("/api/drive/upload/chunk/:upload_id/:chunk_index", put(upload_chunk))
-        .route("/api/drive/upload/complete/:upload_id", post(upload_complete))
-        .route("/api/drive/download", get(download_file))
-        .route("/api/drive/shares", get(list_my_shares).post(create_share_link))
-        .route("/api/drive/shares/:token", delete(delete_share_link))
-        .route("/api/public/share/:token/info", get(public_share_info))
-        .route("/api/public/share/:token/download", get(public_share_download))
-        .layer(CorsLayer::permissive())
-        .with_state(state);
+    let app = drive_router(state);
 
-    let addr = SocketAddr::from(([0, 0, 0, 0], port));
+    let bind_ip = std::env::var("DRIVE_BIND_ADDR")
+        .unwrap_or_else(|_| "127.0.0.1".to_string())
+        .parse::<std::net::IpAddr>()
+        .expect("Invalid DRIVE_BIND_ADDR");
+    let addr = SocketAddr::from((bind_ip, port));
     info!("open-service-drive listening on {}", addr);
     let listener = tokio::net::TcpListener::bind(addr).await.unwrap();
     if let Err(e) = axum::serve(listener, app).await {
         error!("drive server error: {}", e);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::HeaderValue;
+    use tower::ServiceExt;
+
+    struct TestEnv {
+        root: PathBuf,
+        state: Arc<DriveState>,
+    }
+
+    impl TestEnv {
+        async fn new(chunk_size: u64) -> Self {
+            let root = project_root()
+                .join("target/drive-tests")
+                .join(format!("open-service-drive-test-{}", rand::random::<u64>()));
+            let project = project_root();
+            ensure_safe_dir(&project, root.strip_prefix(&project).unwrap())
+                .await
+                .unwrap();
+            ensure_safe_dir(&root, Path::new("storage")).await.unwrap();
+            ensure_safe_dir(&root, Path::new("chunks")).await.unwrap();
+            let db = SqlitePoolOptions::new()
+                .max_connections(1)
+                .connect("sqlite::memory:")
+                .await
+                .unwrap();
+            init_drive_db(&db).await.unwrap();
+            let state = Arc::new(DriveState {
+                db,
+                storage_root: root.join("storage"),
+                chunks_dir: root.join("chunks"),
+                chunk_size,
+                max_share_days: 7,
+                root_locks: Arc::new(KeyedLocks::default()),
+                session_locks: Arc::new(KeyedLocks::default()),
+                display_usage_cache: Arc::new(DisplayUsageCache::default()),
+            });
+            Self { root, state }
+        }
+
+        fn personal(&self) -> PathBuf {
+            self.state.storage_root.join("users/alice")
+        }
+    }
+
+    impl Drop for TestEnv {
+        fn drop(&mut self) {
+            if self
+                .root
+                .starts_with(project_root().join("target/drive-tests"))
+                && self
+                    .root
+                    .file_name()
+                    .is_some_and(|v| v.to_string_lossy().starts_with("open-service-drive-test-"))
+            {
+                let _ = std::fs::remove_dir_all(&self.root);
+            }
+        }
+    }
+
+    fn auth_headers() -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        for (name, value) in [
+            ("x-auth-email", "alice@example.test"),
+            ("x-auth-role", "user"),
+            ("x-auth-storage-dir", "alice"),
+            ("x-auth-quota-gb", "1"),
+        ] {
+            headers.insert(name, HeaderValue::from_static(value));
+        }
+        headers
+    }
+
+    async fn call(
+        state: &Arc<DriveState>,
+        method: &str,
+        path: &str,
+        headers: HeaderMap,
+        body: Vec<u8>,
+    ) -> Response {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(path)
+            .body(Body::from(body))
+            .unwrap();
+        *request.headers_mut() = headers;
+        drive_router(state.clone()).oneshot(request).await.unwrap()
+    }
+
+    async fn api(env: &TestEnv, method: &str, path: &str, data: serde_json::Value) -> Response {
+        let mut headers = auth_headers();
+        headers.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        );
+        call(
+            &env.state,
+            method,
+            path,
+            headers,
+            serde_json::to_vec(&data).unwrap(),
+        )
+        .await
+    }
+
+    async fn json(resp: Response, expected: StatusCode) -> serde_json::Value {
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        assert_eq!(status, expected, "{}", String::from_utf8_lossy(&bytes));
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    async fn init(env: &TestEnv, filename: &str, bytes: &[u8]) -> serde_json::Value {
+        json(api(env, "POST", "/api/drive/upload/init", serde_json::json!({
+            "filename": filename, "total_size": bytes.len(), "file_sha256": hex::encode(Sha256::digest(bytes)),
+        })).await, StatusCode::OK).await
+    }
+
+    async fn prepare(env: &TestEnv, filename: &str, bytes: &[u8]) -> String {
+        let info = init(env, filename, bytes).await;
+        let id = info["upload_id"].as_str().unwrap();
+        let chunks = bytes
+            .chunks(env.state.chunk_size as usize)
+            .collect::<Vec<_>>();
+        let chunks = if chunks.is_empty() {
+            vec![&[][..]]
+        } else {
+            chunks
+        };
+        for (index, chunk) in chunks.iter().enumerate() {
+            json(
+                call(
+                    &env.state,
+                    "PUT",
+                    &format!("/api/drive/upload/chunk/{id}/{index}"),
+                    auth_headers(),
+                    chunk.to_vec(),
+                )
+                .await,
+                StatusCode::OK,
+            )
+            .await;
+        }
+        id.into()
+    }
+
+    async fn finish(env: &TestEnv, id: &str) -> serde_json::Value {
+        json(
+            api(
+                env,
+                "POST",
+                &format!("/api/drive/upload/complete/{id}"),
+                serde_json::Value::Null,
+            )
+            .await,
+            StatusCode::OK,
+        )
+        .await
+    }
+
+    async fn share(env: &TestEnv, path: &str) -> String {
+        json(
+            api(
+                env,
+                "POST",
+                "/api/drive/shares",
+                serde_json::json!({"path": path}),
+            )
+            .await,
+            StatusCode::OK,
+        )
+        .await["token"]
+            .as_str()
+            .unwrap()
+            .into()
+    }
+
+    fn display_scans(env: &TestEnv) -> usize {
+        env.state
+            .display_usage_cache
+            .scans
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    async fn listing(env: &TestEnv, uri: &str, headers: HeaderMap) -> serde_json::Value {
+        json(
+            call(&env.state, "GET", uri, headers, Vec::new()).await,
+            StatusCode::OK,
+        )
+        .await
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_directory_initialization_keeps_boundary_checks() {
+        let env = TestEnv::new(8).await;
+        for round in 0..3 {
+            let barrier = Arc::new(tokio::sync::Barrier::new(32));
+            let tasks = (0..32).map(|index| {
+                let barrier = barrier.clone();
+                let root = env.state.storage_root.clone();
+                tokio::spawn(async move {
+                    barrier.wait().await;
+                    let relative =
+                        PathBuf::from(format!("cold-{round}/shared/nested/child-{index}"));
+                    ensure_safe_dir(&root, &relative)
+                        .await
+                        .map_err(|response| response.status())
+                })
+            });
+            for result in futures_util::future::join_all(tasks).await {
+                let path = result.unwrap().unwrap();
+                assert!(path.is_dir());
+            }
+        }
+
+        let root = &env.state.storage_root;
+        fs::write(root.join("not-a-directory"), b"kept")
+            .await
+            .unwrap();
+        let response = ensure_safe_dir(root, Path::new("not-a-directory/child"))
+            .await
+            .unwrap_err();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert_eq!(fs::read(root.join("not-a-directory")).await.unwrap(), b"kept");
+    }
+
+    #[tokio::test]
+    async fn concurrent_lists_reuse_usage_scan_and_expire_without_caching_items() {
+        let env = TestEnv::new(8).await;
+        fs::create_dir_all(env.personal().join("nested"))
+            .await
+            .unwrap();
+        fs::write(env.personal().join("root.txt"), b"abc")
+            .await
+            .unwrap();
+        fs::write(env.personal().join("nested/child.txt"), b"data")
+            .await
+            .unwrap();
+        fs::create_dir_all(env.state.storage_root.join("public"))
+            .await
+            .unwrap();
+        let paths = [
+            "/api/drive/files",
+            "/api/drive/files?path=nested",
+            "/api/drive/files?scope=public",
+        ];
+        let responses = futures_util::future::join_all(
+            (0..12).map(|i| listing(&env, paths[i % paths.len()], auth_headers())),
+        )
+        .await;
+        assert!(responses.iter().all(|r| r["used_bytes"] == 7));
+        assert_eq!(display_scans(&env), 1);
+
+        // An external writer is outside Drive's locks: only the usage estimate
+        // may lag for the TTL; directory entries must still be read immediately.
+        fs::write(env.personal().join("nested/new.txt"), b"fresh")
+            .await
+            .unwrap();
+        let fresh_items = listing(&env, paths[1], auth_headers()).await;
+        assert_eq!(fresh_items["used_bytes"], 7);
+        assert!(fresh_items["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["name"] == "new.txt"));
+        assert_eq!(display_scans(&env), 1);
+
+        tokio::time::sleep(DISPLAY_USAGE_TTL + Duration::from_millis(30)).await;
+        let expired = listing(&env, paths[0], auth_headers()).await;
+        assert_eq!(expired["used_bytes"], 12);
+        assert_eq!(display_scans(&env), 2);
+    }
+
+    #[tokio::test]
+    async fn display_usage_is_isolated_by_user_and_public_mutations() {
+        let env = TestEnv::new(8).await;
+        let bob_root = env.state.storage_root.join("users/bob");
+        let public_root = env.state.storage_root.join("public");
+        for path in [&env.personal(), &bob_root, &public_root] {
+            fs::create_dir_all(path).await.unwrap();
+        }
+        fs::write(env.personal().join("alice.txt"), b"abc")
+            .await
+            .unwrap();
+        fs::write(bob_root.join("bob.txt"), b"1234567")
+            .await
+            .unwrap();
+        fs::write(public_root.join("common.txt"), b"public data")
+            .await
+            .unwrap();
+        let mut bob = auth_headers();
+        bob.insert("x-auth-email", HeaderValue::from_static("bob@example.test"));
+        bob.insert("x-auth-storage-dir", HeaderValue::from_static("bob"));
+        bob.insert("x-auth-quota-gb", HeaderValue::from_static("2"));
+        let uri = "/api/drive/files?scope=public";
+        let alice_view = listing(&env, uri, auth_headers()).await;
+        let bob_view = listing(&env, uri, bob.clone()).await;
+        assert_eq!(alice_view["used_bytes"], 3);
+        assert_eq!(bob_view["used_bytes"], 7);
+        assert_eq!(bob_view["quota_bytes"], 2u64 * 1024 * 1024 * 1024);
+        assert_eq!(
+            listing(&env, "/api/drive/files", auth_headers()).await["used_bytes"],
+            3
+        );
+        assert_eq!(display_scans(&env), 2);
+
+        let mut admin = auth_headers();
+        admin.insert("x-auth-role", HeaderValue::from_static("admin"));
+        admin.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        );
+        json(
+            call(
+                &env.state,
+                "POST",
+                "/api/drive/mkdir",
+                admin,
+                serde_json::to_vec(&serde_json::json!({"scope": "public", "path": "new"})).unwrap(),
+            )
+            .await,
+            StatusCode::OK,
+        )
+        .await;
+        let updated_public = listing(&env, uri, auth_headers()).await;
+        assert!(updated_public["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["name"] == "new"));
+        assert_eq!(updated_public["used_bytes"], 3);
+        assert_eq!(display_scans(&env), 2);
+
+        json(
+            call(
+                &env.state,
+                "DELETE",
+                "/api/drive/item?path=bob.txt",
+                bob.clone(),
+                Vec::new(),
+            )
+            .await,
+            StatusCode::OK,
+        )
+        .await;
+        assert_eq!(listing(&env, uri, auth_headers()).await["used_bytes"], 3);
+        assert_eq!(display_scans(&env), 2);
+        assert_eq!(listing(&env, uri, bob).await["used_bytes"], 0);
+        assert_eq!(display_scans(&env), 3);
+    }
+
+    #[tokio::test]
+    async fn file_mutations_invalidate_display_usage_before_the_ttl() {
+        let env = TestEnv::new(8).await;
+        fs::create_dir_all(env.personal()).await.unwrap();
+        fs::write(env.personal().join("original.txt"), b"abc")
+            .await
+            .unwrap();
+        let uri = "/api/drive/files";
+        assert_eq!(listing(&env, uri, auth_headers()).await["used_bytes"], 3);
+        let mut expected_scans = 1;
+
+        json(
+            api(
+                &env,
+                "POST",
+                "/api/drive/mkdir",
+                serde_json::json!({"path": "empty"}),
+            )
+            .await,
+            StatusCode::OK,
+        )
+        .await;
+        let dirs = listing(&env, uri, auth_headers()).await;
+        assert!(dirs["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["name"] == "empty"));
+        expected_scans += 1;
+        assert_eq!(display_scans(&env), expected_scans);
+
+        let id = prepare(&env, "uploaded.txt", b"data").await;
+        assert_eq!(listing(&env, uri, auth_headers()).await["used_bytes"], 3);
+        expected_scans += 1;
+        assert_eq!(display_scans(&env), expected_scans);
+        finish(&env, &id).await;
+        assert_eq!(listing(&env, uri, auth_headers()).await["used_bytes"], 7);
+        expected_scans += 1;
+        assert_eq!(display_scans(&env), expected_scans);
+
+        json(
+            api(
+                &env,
+                "POST",
+                "/api/drive/rename",
+                serde_json::json!({"path": "uploaded.txt", "new_name": "renamed.txt"}),
+            )
+            .await,
+            StatusCode::OK,
+        )
+        .await;
+        let renamed = listing(&env, uri, auth_headers()).await;
+        assert!(renamed["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["name"] == "renamed.txt"));
+        expected_scans += 1;
+        assert_eq!(display_scans(&env), expected_scans);
+
+        json(
+            api(
+                &env,
+                "POST",
+                "/api/drive/copy",
+                serde_json::json!({"src_path": "renamed.txt", "target_dir": ""}),
+            )
+            .await,
+            StatusCode::OK,
+        )
+        .await;
+        assert_eq!(listing(&env, uri, auth_headers()).await["used_bytes"], 11);
+        expected_scans += 1;
+        assert_eq!(display_scans(&env), expected_scans);
+
+        let jobs = env.state.storage_root.join("jobs_tmp/cache-test");
+        fs::create_dir_all(&jobs).await.unwrap();
+        fs::write(jobs.join("output.txt"), b"task").await.unwrap();
+        json(api(&env, "POST", "/api/drive/internal/commit", serde_json::json!({"staged_rel_path": "jobs_tmp/cache-test/output.txt", "target_dir": "downloads", "filename": "output.txt"})).await, StatusCode::OK).await;
+        assert_eq!(listing(&env, uri, auth_headers()).await["used_bytes"], 15);
+        expected_scans += 1;
+        assert_eq!(display_scans(&env), expected_scans);
+
+        json(
+            api(
+                &env,
+                "DELETE",
+                "/api/drive/item?path=original.txt",
+                serde_json::Value::Null,
+            )
+            .await,
+            StatusCode::OK,
+        )
+        .await;
+        assert_eq!(listing(&env, uri, auth_headers()).await["used_bytes"], 12);
+        expected_scans += 1;
+        assert_eq!(display_scans(&env), expected_scans);
+    }
+
+    #[tokio::test]
+    async fn stale_display_usage_never_bypasses_live_usage_and_reservations() {
+        let env = TestEnv::new(8 * 1024 * 1024).await;
+        let id = prepare(&env, "complete.txt", b"data").await;
+        let quota = 1024u64 * 1024 * 1024;
+        let pending = serde_json::json!({"filename": "pending.bin", "total_size": quota - 10, "file_sha256": "a".repeat(64)});
+        json(
+            api(&env, "POST", "/api/drive/upload/init", pending).await,
+            StatusCode::OK,
+        )
+        .await;
+        assert_eq!(
+            listing(&env, "/api/drive/files", auth_headers()).await["used_bytes"],
+            0
+        );
+        let request = |name, size| serde_json::json!({"filename": name, "total_size": size, "file_sha256": "b".repeat(64)});
+        json(
+            api(
+                &env,
+                "POST",
+                "/api/drive/upload/init",
+                request("reserved-only.bin", 7),
+            )
+            .await,
+            StatusCode::PAYLOAD_TOO_LARGE,
+        )
+        .await;
+
+        // Small real files plus a real large reservation exercise the quota edge
+        // without allocating gigabytes of test data.
+        fs::write(env.personal().join("external.txt"), b"12345678")
+            .await
+            .unwrap();
+        assert_eq!(
+            listing(&env, "/api/drive/files", auth_headers()).await["used_bytes"],
+            0
+        );
+        json(
+            api(
+                &env,
+                "POST",
+                "/api/drive/upload/init",
+                request("new.bin", 1),
+            )
+            .await,
+            StatusCode::PAYLOAD_TOO_LARGE,
+        )
+        .await;
+        json(
+            api(
+                &env,
+                "POST",
+                "/api/drive/copy",
+                serde_json::json!({"src_path": "external.txt", "target_dir": ""}),
+            )
+            .await,
+            StatusCode::PAYLOAD_TOO_LARGE,
+        )
+        .await;
+        let jobs = env.state.storage_root.join("jobs_tmp/quota-test");
+        fs::create_dir_all(&jobs).await.unwrap();
+        fs::write(jobs.join("output.txt"), b"x").await.unwrap();
+        json(api(&env, "POST", "/api/drive/internal/commit", serde_json::json!({"staged_rel_path": "jobs_tmp/quota-test/output.txt", "target_dir": "downloads", "filename": "output.txt"})).await, StatusCode::PAYLOAD_TOO_LARGE).await;
+        json(
+            api(
+                &env,
+                "POST",
+                &format!("/api/drive/upload/complete/{id}"),
+                serde_json::Value::Null,
+            )
+            .await,
+            StatusCode::PAYLOAD_TOO_LARGE,
+        )
+        .await;
+        assert_eq!(display_scans(&env), 1);
+        assert!(!env.personal().join("complete.txt").exists());
+        assert!(jobs.join("output.txt").exists());
+    }
+
+    #[test]
+    fn validates_cross_platform_paths_and_names() {
+        for path in [
+            "../x",
+            "/etc/passwd",
+            "C:/file",
+            "x\\y",
+            "file:stream",
+            "a/../../b",
+            "NUL.txt",
+            "dir/COM1",
+            "a\0b",
+            "trailing.",
+        ] {
+            assert!(sanitize_rel_path(path).is_err(), "accepted {path:?}");
+        }
+        assert_eq!(
+            sanitize_rel_path("a/b.txt").unwrap(),
+            PathBuf::from("a/b.txt")
+        );
+        assert_eq!(numbered_filename("archive.tar.gz", 2), "archive.tar(2).gz");
+        let mut headers = auth_headers();
+        for value in ["../alice", "F:\\private", "alice:stream", ".."] {
+            headers.insert("x-auth-storage-dir", HeaderValue::from_str(value).unwrap());
+            assert!(extract_auth_user(&headers).is_err());
+        }
+    }
+
+    #[test]
+    fn range_parser_covers_suffix_open_and_invalid_ranges() {
+        assert_eq!(parse_single_range("bytes=-4", 10), Ok(Some((6, 9))));
+        assert_eq!(parse_single_range("bytes=-100", 10), Ok(Some((0, 9))));
+        assert_eq!(parse_single_range("bytes=4-", 10), Ok(Some((4, 9))));
+        assert_eq!(parse_single_range("bytes=4-100", 10), Ok(Some((4, 9))));
+        for range in ["bytes=10-", "bytes=5-3", "bytes=-0", "bytes=-", "bytes=a-4"] {
+            assert!(parse_single_range(range, 10).is_err(), "{range}");
+        }
+        assert!(parse_single_range("bytes=0-", 0).is_err());
+        assert_eq!(parse_single_range("bytes=0-1,4-5", 10), Ok(None));
+    }
+
+    #[tokio::test]
+    async fn same_name_uploads_reserve_names_and_never_overwrite() {
+        let env = TestEnv::new(8).await;
+        let (a, b) = tokio::join!(
+            prepare(&env, "a.txt", b"first"),
+            prepare(&env, "a.txt", b"second")
+        );
+        let (a, b) = tokio::join!(finish(&env, &a), finish(&env, &b));
+        assert_ne!(a["rel_path"], b["rel_path"]);
+        let mut names = vec![
+            a["filename"].as_str().unwrap(),
+            b["filename"].as_str().unwrap(),
+        ];
+        names.sort();
+        assert_eq!(names, vec!["a(1).txt", "a.txt"]);
+        assert_eq!(
+            fs::read(env.personal().join(a["rel_path"].as_str().unwrap()))
+                .await
+                .unwrap(),
+            b"first"
+        );
+        assert_eq!(
+            fs::read(env.personal().join(b["rel_path"].as_str().unwrap()))
+                .await
+                .unwrap(),
+            b"second"
+        );
+        let id = prepare(&env, "a.txt", b"third").await;
+        assert_eq!(finish(&env, &id).await["filename"], "a(2).txt");
+    }
+
+    #[tokio::test]
+    async fn resume_retains_reserved_name_and_completed_chunks() {
+        let env = TestEnv::new(4).await;
+        let id = prepare(&env, "a.txt", b"existing").await;
+        finish(&env, &id).await;
+        let first = init(&env, "a.txt", b"newbytes").await;
+        let id = first["upload_id"].as_str().unwrap();
+        json(
+            call(
+                &env.state,
+                "PUT",
+                &format!("/api/drive/upload/chunk/{id}/0"),
+                auth_headers(),
+                b"newb".to_vec(),
+            )
+            .await,
+            StatusCode::OK,
+        )
+        .await;
+        let second = init(&env, "a.txt", b"newbytes").await;
+        assert_eq!(first["upload_id"], second["upload_id"]);
+        assert_eq!(second["filename"], "a(1).txt");
+        assert_eq!(second["uploaded_chunks"], serde_json::json!([0]));
+        json(
+            call(
+                &env.state,
+                "PUT",
+                &format!("/api/drive/upload/chunk/{id}/1"),
+                auth_headers(),
+                b"ytes".to_vec(),
+            )
+            .await,
+            StatusCode::OK,
+        )
+        .await;
+        assert_eq!(finish(&env, id).await["filename"], "a(1).txt");
+    }
+
+    #[tokio::test]
+    async fn simultaneous_completions_do_not_corrupt_files_or_existing_assembling_file() {
+        let env = TestEnv::new(4).await;
+        let mp3 = prepare(&env, "sound.mp3", b"audio one").await;
+        let wav = prepare(&env, "sound.wav", b"audio two").await;
+        fs::write(env.personal().join("sound.assembling"), b"keep")
+            .await
+            .unwrap();
+        tokio::join!(finish(&env, &mp3), finish(&env, &wav));
+        assert_eq!(
+            fs::read(env.personal().join("sound.assembling"))
+                .await
+                .unwrap(),
+            b"keep"
+        );
+        assert_eq!(
+            fs::read(env.personal().join("sound.mp3")).await.unwrap(),
+            b"audio one"
+        );
+        assert_eq!(
+            fs::read(env.personal().join("sound.wav")).await.unwrap(),
+            b"audio two"
+        );
+        let id = prepare(&env, "once.txt", b"once").await;
+        let uri = format!("/api/drive/upload/complete/{id}");
+        let (one, two) = tokio::join!(
+            api(&env, "POST", &uri, serde_json::Value::Null),
+            api(&env, "POST", &uri, serde_json::Value::Null)
+        );
+        let mut statuses = vec![one.status().as_u16(), two.status().as_u16()];
+        statuses.sort();
+        assert_eq!(statuses, vec![200, 404]);
+        assert_eq!(
+            fs::read(env.personal().join("once.txt")).await.unwrap(),
+            b"once"
+        );
+    }
+
+    #[tokio::test]
+    async fn reservations_enforce_quota_and_cleanup_releases_space() {
+        let env = TestEnv::new(8 * 1024 * 1024).await;
+        let data = |name| serde_json::json!({"filename": name, "total_size": 600 * 1024 * 1024, "file_sha256": "a".repeat(64)});
+        let (a, b) = tokio::join!(
+            api(&env, "POST", "/api/drive/upload/init", data("a.bin")),
+            api(&env, "POST", "/api/drive/upload/init", data("b.bin"))
+        );
+        let mut statuses = vec![a.status().as_u16(), b.status().as_u16()];
+        statuses.sort();
+        assert_eq!(statuses, vec![200, 413]);
+        sqlx::query("UPDATE upload_sessions SET expires_at = ?")
+            .bind(now_unix() - 1)
+            .execute(&env.state.db)
+            .await
+            .unwrap();
+        cleanup_expired(&env.state).await.unwrap();
+        json(
+            api(&env, "POST", "/api/drive/upload/init", data("c.bin")).await,
+            StatusCode::OK,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn completion_and_copy_recheck_space_and_copy_uses_new_name() {
+        let env = TestEnv::new(8 * 1024 * 1024).await;
+        let id = prepare(&env, "a.txt", b"contents").await;
+        let reserved = init(&env, "pending.bin", b"pending").await;
+        let reservation_id = reserved["upload_id"].as_str().unwrap();
+        sqlx::query("UPDATE upload_sessions SET total_size = ? WHERE upload_id = ?")
+            .bind(1024i64 * 1024 * 1024)
+            .bind(reservation_id)
+            .execute(&env.state.db)
+            .await
+            .unwrap();
+        json(
+            api(
+                &env,
+                "POST",
+                &format!("/api/drive/upload/complete/{id}"),
+                serde_json::Value::Null,
+            )
+            .await,
+            StatusCode::PAYLOAD_TOO_LARGE,
+        )
+        .await;
+        sqlx::query("DELETE FROM upload_sessions WHERE upload_id = ?")
+            .bind(reservation_id)
+            .execute(&env.state.db)
+            .await
+            .unwrap();
+        finish(&env, &id).await;
+        let copy = serde_json::json!({"src_path": "a.txt", "target_dir": ""});
+        assert_eq!(
+            json(
+                api(&env, "POST", "/api/drive/copy", copy.clone()).await,
+                StatusCode::OK
+            )
+            .await["filename"],
+            "a(1).txt"
+        );
+        let pending = init(&env, "pending.bin", b"pending").await;
+        sqlx::query("UPDATE upload_sessions SET total_size = ? WHERE upload_id = ?")
+            .bind(1024i64 * 1024 * 1024 - 16)
+            .bind(pending["upload_id"].as_str().unwrap())
+            .execute(&env.state.db)
+            .await
+            .unwrap();
+        json(
+            api(&env, "POST", "/api/drive/copy", copy).await,
+            StatusCode::PAYLOAD_TOO_LARGE,
+        )
+        .await;
+        assert_eq!(
+            fs::read(env.personal().join("a.txt")).await.unwrap(),
+            b"contents"
+        );
+    }
+
+    #[tokio::test]
+    async fn staged_commit_is_confined_and_preserves_existing_files() {
+        let env = TestEnv::new(8).await;
+        let jobs = env.state.storage_root.join("jobs_tmp/job-a");
+        fs::create_dir_all(&jobs).await.unwrap();
+        fs::write(jobs.join("out.wav"), b"result").await.unwrap();
+        fs::create_dir_all(env.personal().join("downloads"))
+            .await
+            .unwrap();
+        fs::write(env.personal().join("downloads/out.wav"), b"original")
+            .await
+            .unwrap();
+        let request = serde_json::json!({"staged_rel_path": "jobs_tmp/job-a/out.wav", "target_dir": "downloads", "filename": "out.wav", "scope": "personal"});
+        let response = json(
+            api(&env, "POST", "/api/drive/internal/commit", request.clone()).await,
+            StatusCode::OK,
+        )
+        .await;
+        assert_eq!(response["filename"], "out(1).wav");
+        assert_eq!(response["size"], 6);
+        assert!(!jobs.join("out.wav").exists());
+        assert_eq!(
+            fs::read(env.personal().join("downloads/out.wav"))
+                .await
+                .unwrap(),
+            b"original"
+        );
+        let mut bad = request.clone();
+        bad["staged_rel_path"] = serde_json::json!("users/alice/downloads/out.wav");
+        json(
+            api(&env, "POST", "/api/drive/internal/commit", bad).await,
+            StatusCode::BAD_REQUEST,
+        )
+        .await;
+        let mut bad = request;
+        bad["target_dir"] = serde_json::json!("../public");
+        json(
+            api(&env, "POST", "/api/drive/internal/commit", bad).await,
+            StatusCode::BAD_REQUEST,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn replacement_revokes_public_share_permanently() {
+        let env = TestEnv::new(8).await;
+        let id = prepare(&env, "a.txt", b"first").await;
+        finish(&env, &id).await;
+        let token = share(&env, "a.txt").await;
+        let uri = format!("/api/public/share/{token}/info");
+        json(
+            api(&env, "GET", &uri, serde_json::Value::Null).await,
+            StatusCode::OK,
+        )
+        .await;
+        let replacement = env.personal().join("replacement.txt");
+        fs::write(&replacement, b"other").await.unwrap();
+        fs::remove_file(env.personal().join("a.txt")).await.unwrap();
+        fs::rename(&replacement, env.personal().join("a.txt"))
+            .await
+            .unwrap();
+        json(
+            api(&env, "GET", &uri, serde_json::Value::Null).await,
+            StatusCode::GONE,
+        )
+        .await;
+        json(
+            api(
+                &env,
+                "GET",
+                &format!("/api/public/share/{token}/download"),
+                serde_json::Value::Null,
+            )
+            .await,
+            StatusCode::NOT_FOUND,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn rename_and_delete_revoke_shares_in_subdirectories() {
+        let env = TestEnv::new(8).await;
+        fs::create_dir_all(env.personal().join("dir"))
+            .await
+            .unwrap();
+        fs::write(env.personal().join("dir/a.txt"), b"data")
+            .await
+            .unwrap();
+        let token = share(&env, "dir/a.txt").await;
+        json(
+            api(
+                &env,
+                "POST",
+                "/api/drive/rename",
+                serde_json::json!({"path": "dir", "new_name": "renamed"}),
+            )
+            .await,
+            StatusCode::OK,
+        )
+        .await;
+        json(
+            api(
+                &env,
+                "GET",
+                &format!("/api/public/share/{token}/info"),
+                serde_json::Value::Null,
+            )
+            .await,
+            StatusCode::NOT_FOUND,
+        )
+        .await;
+        let token = share(&env, "renamed/a.txt").await;
+        json(
+            api(
+                &env,
+                "DELETE",
+                "/api/drive/item?path=renamed",
+                serde_json::Value::Null,
+            )
+            .await,
+            StatusCode::OK,
+        )
+        .await;
+        json(
+            api(
+                &env,
+                "GET",
+                &format!("/api/public/share/{token}/info"),
+                serde_json::Value::Null,
+            )
+            .await,
+            StatusCode::NOT_FOUND,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn legacy_share_schema_is_upgraded_without_discarding_links() {
+        let env = TestEnv::new(8).await;
+        let id = prepare(&env, "a.txt", b"original").await;
+        finish(&env, &id).await;
+        let good = share(&env, "a.txt").await;
+        let bad = share(&env, "a.txt").await;
+        sqlx::query("ALTER TABLE share_links DROP COLUMN file_version")
+            .execute(&env.state.db)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE share_links SET file_sha256 = ? WHERE token = ?")
+            .bind("0".repeat(64))
+            .bind(&bad)
+            .execute(&env.state.db)
+            .await
+            .unwrap();
+        init_drive_db(&env.state.db).await.unwrap();
+        json(
+            api(
+                &env,
+                "GET",
+                &format!("/api/public/share/{good}/info"),
+                serde_json::Value::Null,
+            )
+            .await,
+            StatusCode::OK,
+        )
+        .await;
+        let version: Option<String> =
+            sqlx::query("SELECT file_version FROM share_links WHERE token = ?")
+                .bind(&good)
+                .fetch_one(&env.state.db)
+                .await
+                .unwrap()
+                .get("file_version");
+        assert!(version.is_some());
+        json(
+            api(
+                &env,
+                "GET",
+                &format!("/api/public/share/{bad}/info"),
+                serde_json::Value::Null,
+            )
+            .await,
+            StatusCode::GONE,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn range_http_response_contains_the_requested_tail_and_416_metadata() {
+        let env = TestEnv::new(8).await;
+        let id = prepare(&env, "a.txt", b"0123456789").await;
+        finish(&env, &id).await;
+        let mut headers = auth_headers();
+        headers.insert(header::RANGE, HeaderValue::from_static("bytes=-4"));
+        let response = call(
+            &env.state,
+            "GET",
+            "/api/drive/download?path=a.txt",
+            headers.clone(),
+            vec![],
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(response.headers()[header::CONTENT_RANGE], "bytes 6-9/10");
+        assert_eq!(
+            axum::body::to_bytes(response.into_body(), 100)
+                .await
+                .unwrap()
+                .as_ref(),
+            b"6789"
+        );
+        headers.insert(header::RANGE, HeaderValue::from_static("bytes=10-"));
+        let response = call(
+            &env.state,
+            "GET",
+            "/api/drive/download?path=a.txt",
+            headers,
+            vec![],
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+        assert_eq!(response.headers()[header::CONTENT_RANGE], "bytes */10");
+        let denied = call(
+            &env.state,
+            "GET",
+            "/api/drive/files",
+            HeaderMap::new(),
+            vec![],
+        )
+        .await;
+        assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn invalid_chunk_length_and_checksum_leave_no_final_file() {
+        let env = TestEnv::new(4).await;
+        let info = init(&env, "a.txt", b"data").await;
+        let id = info["upload_id"].as_str().unwrap();
+        json(
+            call(
+                &env.state,
+                "PUT",
+                &format!("/api/drive/upload/chunk/{id}/0"),
+                auth_headers(),
+                b"bad".to_vec(),
+            )
+            .await,
+            StatusCode::BAD_REQUEST,
+        )
+        .await;
+        json(
+            call(
+                &env.state,
+                "PUT",
+                &format!("/api/drive/upload/chunk/{id}/0"),
+                auth_headers(),
+                b"evil".to_vec(),
+            )
+            .await,
+            StatusCode::OK,
+        )
+        .await;
+        json(
+            api(
+                &env,
+                "POST",
+                &format!("/api/drive/upload/complete/{id}"),
+                serde_json::Value::Null,
+            )
+            .await,
+            StatusCode::BAD_REQUEST,
+        )
+        .await;
+        assert!(!env.personal().join("a.txt").exists());
+        let mut entries = fs::read_dir(env.personal()).await.unwrap();
+        assert!(entries.next_entry().await.unwrap().is_none());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn symlinked_paths_are_rejected_for_reads_writes_and_commits() {
+        let env = TestEnv::new(8).await;
+        fs::create_dir_all(env.personal()).await.unwrap();
+        let outside = env.root.join("outside");
+        fs::create_dir(&outside).await.unwrap();
+        fs::write(outside.join("secret.txt"), b"secret")
+            .await
+            .unwrap();
+        std::os::unix::fs::symlink(&outside, env.personal().join("link")).unwrap();
+        assert!(checked_path(&env.personal(), Path::new("link/secret.txt"))
+            .await
+            .is_err());
+        assert!(ensure_safe_dir(&env.personal(), Path::new("link/new"))
+            .await
+            .is_err());
+        fs::create_dir_all(env.state.storage_root.join("jobs_tmp/job"))
+            .await
+            .unwrap();
+        std::os::unix::fs::symlink(
+            outside.join("secret.txt"),
+            env.state.storage_root.join("jobs_tmp/job/out"),
+        )
+        .unwrap();
+        json(api(&env, "POST", "/api/drive/internal/commit", serde_json::json!({"staged_rel_path": "jobs_tmp/job/out", "target_dir": "downloads", "filename": "out.txt"})).await, StatusCode::FORBIDDEN).await;
+    }
+
+    #[test]
+    fn configured_paths_are_anchored_to_the_project() {
+        let root = project_root();
+        assert_eq!(
+            anchored_path(&root, Path::new("./storage")).unwrap(),
+            root.join("storage")
+        );
+        assert!(anchored_path(&root, Path::new("../outside")).is_err());
+        assert!(anchored_path(&root, &root.parent().unwrap().join("outside")).is_err());
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn ntfs_junction_is_rejected_before_any_child_is_created() {
+        let env = TestEnv::new(8).await;
+        fs::create_dir_all(env.personal()).await.unwrap();
+        let external = env.root.join("outside-personal-scope");
+        fs::create_dir(&external).await.unwrap();
+        fs::write(external.join("keep.txt"), b"unchanged")
+            .await
+            .unwrap();
+        let junction = env.personal().join("link");
+        let output = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(junction.to_string_lossy().replace('/', "\\"))
+            .arg(external.to_string_lossy().replace('/', "\\"))
+            .current_dir(project_root())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let meta = fs::symlink_metadata(&junction).await.unwrap();
+        assert!(is_link_or_reparse(&meta));
+        assert!(ensure_safe_dir(&env.personal(), Path::new("link/new"))
+            .await
+            .is_err());
+        assert!(!external.join("new").exists());
+        assert!(checked_path(&env.personal(), Path::new("link/keep.txt"))
+            .await
+            .is_err());
+        assert!(ensure_safe_dir(&junction, Path::new("new")).await.is_err());
+        assert_eq!(
+            fs::read(external.join("keep.txt")).await.unwrap(),
+            b"unchanged"
+        );
+        fs::remove_dir(junction).await.unwrap();
     }
 }
