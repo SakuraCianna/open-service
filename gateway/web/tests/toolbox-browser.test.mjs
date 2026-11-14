@@ -216,7 +216,31 @@ export async function runToolboxBrowser({ onProgress } = {}) {
       throw new Error(`Timed out: ${expression}\n${await evaluate('document.body.innerText')}`);
     };
     const click = (text, scope = '') => evaluate(`(() => { const node=[...document.querySelectorAll(${JSON.stringify(scope+' button')})].find(node=>node.textContent.trim()===${JSON.stringify(text)});if(!node)throw Error('Button missing: '+${JSON.stringify(text)});node.click()})()`);
-    const setValue = (selector, value) => evaluate(`(() => {const element=document.querySelector(${JSON.stringify(selector)});if(!element)throw Error('Input missing');const proto=element.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:element.tagName==='SELECT'?HTMLSelectElement.prototype:HTMLInputElement.prototype;Object.getOwnPropertyDescriptor(proto,'value').set.call(element,${JSON.stringify(String(value))});element.dispatchEvent(new Event('input',{bubbles:true}));element.dispatchEvent(new Event('change',{bubbles:true}))})()`);
+    const pointer = async (expression) => {
+      const point=await evaluate(`(()=>{const node=${expression};if(!node)throw Error('Missing control');node.scrollIntoView({block:'nearest'});const r=node.getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2}})()`);
+      await page.send('Input.dispatchMouseEvent',{type:'mousePressed',...point,button:'left',clickCount:1});
+      await page.send('Input.dispatchMouseEvent',{type:'mouseReleased',...point,button:'left',clickCount:1});
+    };
+    const openSelect = async (selector) => {
+      await waitFor(`document.querySelector(${JSON.stringify(selector)})?.disabled===false`);
+      await pointer(`document.querySelector(${JSON.stringify(selector)})`);
+      await waitFor(`document.querySelector('[role="listbox"]')!==null`);
+    };
+    const checkAudioChoices = async () => {
+      await openSelect('#tool-audio [aria-label="选择音频"]');
+      await waitFor(`document.querySelectorAll('[role="listbox"] [role="option"]').length===3`);
+      await page.send('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+      await page.send('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape'});
+      await waitFor(`document.querySelector('[role="listbox"]')===null`);
+    };
+    const setValue = async (selector, value) => {
+      if(await evaluate(`document.querySelector(${JSON.stringify(selector)})?.getAttribute('role')==='combobox'`)) {
+        await openSelect(selector);
+        await pointer(`[...document.querySelectorAll('[role="listbox"] [role="option"]')].find(node=>node.dataset.value===${JSON.stringify(String(value))})`);
+        await waitFor(`document.querySelector('[role="listbox"]')===null`);return;
+      }
+      await evaluate(`(() => {const element=document.querySelector(${JSON.stringify(selector)});if(!element)throw Error('Input missing');const proto=element.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;Object.getOwnPropertyDescriptor(proto,'value').set.call(element,${JSON.stringify(String(value))});element.dispatchEvent(new Event('input',{bubbles:true}));element.dispatchEvent(new Event('change',{bubbles:true}))})()`);
+    };
     const tab = async (name) => {
       await waitFor(`[...document.querySelectorAll('[role="tablist"] button')].some(node=>node.textContent.trim()===${JSON.stringify(name)})`);
       await click(name, '[role="tablist"]');
@@ -258,7 +282,7 @@ export async function runToolboxBrowser({ onProgress } = {}) {
     await waitFor(`document.body?.innerText.includes('我的网盘')`);
     await click('工具箱','#service-navigation');
     await tab('音频编辑');
-    await waitFor(`document.querySelector('#tool-audio [aria-label="选择音频"]')?.options.length===3`);
+    await checkAudioChoices();
     const assertNoAudioSelection = async () => {
       assert.equal(await evaluate(`document.querySelector('#tool-audio [aria-label="选择音频"]')?.value`), '');
       assert.equal(await evaluate(`document.querySelector('#tool-audio [data-testid="audio-save-file"]').disabled`), true);
@@ -283,7 +307,7 @@ export async function runToolboxBrowser({ onProgress } = {}) {
     await waitFor(`!window.__toolboxBeforeReload && document.readyState==='complete' && [...document.querySelectorAll('#service-navigation button')].some(node=>node.textContent.trim()==='工具箱')`);
     await click('工具箱','#service-navigation');
     await tab('音频编辑');
-    await waitFor(`document.querySelector('#tool-audio [aria-label="选择音频"]')?.options.length===3`);
+    await checkAudioChoices();
     await assertNoAudioSelection();
     await evaluate(`Promise.race([Promise.all([document.fonts.load('400 16px "Noto Sans SC"','音频图片文档工具箱中文'),document.fonts.load('500 16px "Google Sans"','Open-Service'),document.fonts.load('500 16px "Google Sans Code"','123456')]),new Promise(resolve=>setTimeout(resolve,12000))])`);
     assert.equal(await evaluate(`document.fonts.check('400 16px "Noto Sans SC"','音频')`),true);
@@ -311,10 +335,10 @@ export async function runToolboxBrowser({ onProgress } = {}) {
     const shades=await evaluate(`(()=>{const group=document.querySelector('#tool-audio [data-testid="audio-selection-shades"]');return {events:getComputedStyle(group).pointerEvents,opacity:Number(group.getAttribute('opacity')),before:Number(group.querySelector('[data-selection-side="before"]').getAttribute('width')),after:Number(group.querySelector('[data-selection-side="after"]').getAttribute('width'))}})()`);
     assert.equal(shades.events,'none');assert.ok(shades.opacity>0&&shades.opacity<1);
     assert.ok(Math.abs(shades.before-800*range[0]/12)<1&&Math.abs(shades.after-800*(1-range[1]/12))<1,JSON.stringify(shades));
-    await evaluate(`void (window.__audioChoice = document.querySelector('#tool-audio select'))`);
+    await evaluate(`void (window.__audioChoice = document.querySelector('#tool-audio [role="combobox"]'))`);
     await click('English');
     await waitFor(`document.querySelector('#tool-audio [aria-label="Choose audio"]') !== null`);
-    assert.equal(await evaluate(`document.querySelector('#tool-audio select') === window.__audioChoice && window.__audioChoice.value.includes('录音示例(1).wav')`), true);
+    assert.equal(await evaluate(`document.querySelector('#tool-audio [role="combobox"]') === window.__audioChoice && window.__audioChoice.value.includes('录音示例(1).wav')`), true);
     assert.deepEqual(await evaluate(`[...document.querySelectorAll('#tool-audio input[type=number]')].map(input => Number(input.value))`), range);
     await click('中文');
     await evaluate(`document.querySelector('#tool-audio [aria-label="试听"]').click()`);
@@ -384,14 +408,14 @@ export async function runToolboxBrowser({ onProgress } = {}) {
     assert.equal(await evaluate(`document.querySelector('#tool-image [aria-label="图片画质"]')===null`),true);
     await setValue('#tool-image [aria-label="图片输出宽度"]','800');
     await waitFor(`document.querySelector('#tool-image').innerText.includes('800 × 500') && document.querySelector('#tool-image a[download]')?.getAttribute('aria-disabled')==='false'`);
-    assert.equal(await evaluate(`document.querySelector('#tool-image [data-testid="image-target-resolution"]').selectedOptions[0].textContent`),'800 × 500');
+    assert.equal(await evaluate(`document.querySelector('#tool-image [data-testid="image-target-resolution"]').textContent`),'800 × 500');
     assert.equal(await evaluate(`document.querySelector('#tool-image [role="img"][aria-label="锁定原始比例"]').closest('button')===null`),true);
     await setValue('#tool-image [aria-label="拖动对比处理前后的图片"]','72');
     await evaluate(`void (window.__imageBeforeLocale = document.querySelector('#tool-image img'))`);
     const imageSourceBeforeLocale = await evaluate(`window.__imageBeforeLocale.src`);
     await click('English');
     await waitFor(`document.querySelector('#tool-image [aria-label="Output image width"]')?.value === '800'`);
-    assert.equal(await evaluate(`document.querySelector('#tool-image [data-testid="image-target-resolution"]').selectedOptions[0].textContent`),'800 × 500');
+    assert.equal(await evaluate(`document.querySelector('#tool-image [data-testid="image-target-resolution"]').textContent`),'800 × 500');
     assert.equal(await evaluate(`document.querySelector('#tool-image img') === window.__imageBeforeLocale && document.querySelector('#tool-image h3').textContent === 'toolbox-image.png'`), true);
     assert.equal(await evaluate(`document.querySelector('#tool-image img').src`), imageSourceBeforeLocale);
     await click('中文');

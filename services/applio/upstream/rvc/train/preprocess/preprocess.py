@@ -7,6 +7,8 @@ import time
 
 sys.path.append(os.getcwd())
 from rvc.lib.terminal import capture_worker_output
+from rvc.lib.audio_inputs import training_audio_entries
+from rvc.lib.workspace import managed
 
 capture_worker_output()
 
@@ -267,17 +269,20 @@ def preprocess_training_set(
     files = []
     idx = 0
 
-    for root, _, filenames in os.walk(input_root):
-        try:
-            sid = 0 if root == input_root else int(os.path.basename(root))
-            for f in filenames:
-                if f.lower().endswith((".wav", ".mp3", ".flac", ".ogg")):
-                    files.append((os.path.join(root, f), idx, sid))
-                    idx += 1
-        except ValueError:
-            print(
-                f'Speaker ID folder is expected to be integer, got "{os.path.basename(root)}" instead.'
-            )
+    if managed():
+        files = training_audio_entries(input_root)
+    else:
+        for root, _, filenames in os.walk(input_root):
+            try:
+                sid = 0 if root == input_root else int(os.path.basename(root))
+                for f in filenames:
+                    if f.lower().endswith((".wav", ".mp3", ".flac", ".ogg")):
+                        files.append((os.path.join(root, f), idx, sid))
+                        idx += 1
+            except ValueError:
+                print(
+                    f'Speaker ID folder is expected to be integer, got "{os.path.basename(root)}" instead.'
+                )
 
     if len(files) == 0:
         print(

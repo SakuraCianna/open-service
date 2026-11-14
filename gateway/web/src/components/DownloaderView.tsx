@@ -2,6 +2,7 @@ import { tr, msg, apiMessage, displayMessage, useLocale } from "../i18n";
 import React, { useEffect, useRef, useState } from 'react';
 import { DownloadCloud, Music, Video, Mic2, RefreshCw, FolderOpen, AudioLines, Tv } from 'lucide-react';
 import { formatBytes } from '../utils/sha256';
+import { Select } from './Select';
 
 interface ExtractTask {
   id: string;
@@ -269,10 +270,10 @@ export const DownloaderView: React.FC<Props> = ({ userEmail, notify, onOpenDrive
 
           {formatMode === 'mp3_320k' && <label className="flex flex-wrap items-center gap-3 text-xs text-[#444746]">
             {tr('downloader.mp3Bitrate')}
-            <select aria-label={tr('downloader.mp3Bitrate')} value={mp3Bitrate} onChange={(event) => setMp3Bitrate(Number(event.target.value))}
+            <Select aria-label={tr('downloader.mp3Bitrate')} value={mp3Bitrate} onChange={(event) => setMp3Bitrate(Number(event.target.value))}
               className="rounded-xl border border-[#C4C7C5] bg-white px-3 py-2.5 text-sm outline-none focus:border-[#0B57D0] focus:ring-2 focus:ring-[#D3E3FD]">
               {[128, 192, 256, 320].map((bitrate) => <option key={bitrate} value={bitrate}>{bitrate} kbps</option>)}
-            </select>
+            </Select>
           </label>}
           <div className="flex flex-col sm:flex-row gap-3">
             <input

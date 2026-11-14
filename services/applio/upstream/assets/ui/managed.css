@@ -10,7 +10,7 @@ body, .gradio-container, .dark .gradio-container {
   --border-color-accent: #93b7ef;
   --input-background-fill: #ffffff;
   --input-background-fill-focus: #ffffff;
-  --input-border-color: #dbe5f3;
+  --input-border-color: #8895a7;
   --input-border-color-focus: #2563eb;
   --input-placeholder-color: #71829a;
   --button-primary-background-fill: #2563eb;
@@ -38,6 +38,13 @@ body, .gradio-container, .dark .gradio-container {
 .gradio-container code, .gradio-container pre, .gradio-container textarea.code {
   font-family: var(--font-mono);
 }
+/* The outer Gradio block has no border here; its larger rounded clipping must
+   not cut the inner control's corners or focus treatment. */
+.applio-page .block:has(> .container input[role="combobox"]),
+.applio-page .block:has(> label [data-testid="textbox"]),
+.applio-page .block:has(> label > input[type="number"]) {
+  overflow: visible !important;
+}
 .applio-page .wrap:has(> .wrap-inner input[role="combobox"]),
 .applio-page [data-testid="textbox"],
 .applio-page label > input[type="number"] {
@@ -45,13 +52,14 @@ body, .gradio-container, .dark .gradio-container {
   border: 1px solid var(--input-border-color) !important;
   border-radius: var(--input-radius, 8px) !important;
   background: var(--input-background-fill);
+  box-shadow: none !important;
 }
 .applio-page .wrap:has(> .wrap-inner input[role="combobox"]):focus-within,
 .applio-page [data-testid="textbox"]:focus,
 .applio-page label > input[type="number"]:focus {
   border-color: var(--input-border-color-focus) !important;
-  outline: 2px solid color-mix(in srgb, var(--input-border-color-focus) 18%, transparent);
-  outline-offset: 1px;
+  box-shadow: inset 0 0 0 1px var(--input-border-color-focus) !important;
+  outline: none !important;
 }
 #applio-terminal textarea {
   font-family: "Google Sans Code", "Noto Sans SC", monospace !important;

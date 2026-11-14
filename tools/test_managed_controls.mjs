@@ -134,13 +134,10 @@ try {
   await pause(750);
   await empty();
 
-  // Exercise the actual Gradio upload handler and the production save callback.
-  const wav = Buffer.alloc(44 + 8000 * 2);
-  wav.write('RIFF'); wav.writeUInt32LE(wav.length - 8, 4); wav.write('WAVE', 8);
-  wav.write('fmt ', 12); wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
-  wav.writeUInt32LE(8000, 24); wav.writeUInt32LE(16000, 28); wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34);
-  wav.write('data', 36); wav.writeUInt32LE(16000, 40);
-  await evaluate(`(() => {const input=document.querySelector('#controls-upload input[type="file"]');if(!input)throw Error('Native upload input missing');const bytes=Uint8Array.from(atob(${JSON.stringify(wav.toString('base64'))}),c=>c.charCodeAt(0));const transfer=new DataTransfer();transfer.items.add(new File([bytes],'explicit-upload.wav',{type:'audio/wav'}));input.files=transfer.files;input.dispatchEvent(new Event('change',{bubbles:true}))})()`);
+  assert.equal(initial('controls-upload').visible, false, 'Managed imports use the portal uploader');
+  // The full picker suite covers the parent handshake and upload/import API.
+  // This standalone controls fixture exercises its native selection callback.
+  await evaluate(`(() => {const input=document.querySelector('#open-service-picker-input textarea, #open-service-picker-input input');const button=document.querySelector('button#open-service-picker-select, #open-service-picker-select button');if(!input||!button)throw Error('Native picker receiver missing');const setter=Object.getOwnPropertyDescriptor(input instanceof HTMLTextAreaElement?HTMLTextAreaElement.prototype:HTMLInputElement.prototype,'value').set;setter.call(input,JSON.stringify({requestId:'controls-fixture',target:'inference-audio',path:'applio/audios/explicit-upload.wav'}));input.dispatchEvent(new Event('input',{bubbles:true}));requestAnimationFrame(()=>button.click())})()`);
   await wait(`document.querySelector('#controls-audio input')?.value.includes('explicit-upload') && document.querySelector('#controls-output [data-testid="textbox"]')?.value.endsWith('explicit-upload_output.wav')`);
   const selected = await evaluate(`document.querySelector('#controls-audio input').value`);
   await click('#controls-refresh'); await pause(750);
@@ -155,7 +152,8 @@ try {
   await empty();
   assert.deepEqual(errors, [], 'Native Gradio runtime errors');
   assert.deepEqual(requests.filter(request => request.status >= 500), [], 'Native handler errors');
-  const report = { real_gradio: true, existing_samples_unselected: true, upload_selected: selected,
+  const report = { real_gradio: true, existing_samples_unselected: true, portal_import_selected: selected,
+    raw_managed_upload_hidden: true,
     clear_and_refresh_empty: true, locale_preserves_selection: true, reload_empty: true, styles, screenshots, exceptions: errors };
   await writeFile(path.join(output, 'report.json'), JSON.stringify(report, null, 2));
   console.log(JSON.stringify(report));

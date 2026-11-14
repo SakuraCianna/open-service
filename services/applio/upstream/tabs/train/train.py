@@ -9,6 +9,7 @@ import gradio as gr
 
 from assets.i18n.i18n import I18nAuto
 from assets.app_shell import step_card
+from assets.file_picker import picker_actions
 from core import (
     run_extract_script,
     run_index_script,
@@ -461,17 +462,18 @@ def train_tab():
     with step_card(2, "Prepare Dataset", i18n, description="Point to your dataset, clean it and preprocess audio slices."):
         dataset_path = gr.Dropdown(
             label=i18n("Dataset Path"),
-            info=i18n("Path to the dataset folder."),
+            info=None if managed() else i18n("Path to the dataset folder."),
             # placeholder=i18n("Enter dataset path"),
             choices=path_choices(get_datasets_list()),
-            allow_custom_value=True,
+            allow_custom_value=not managed(),
             interactive=True,
         )
+        picker_actions("dataset", dataset_path, i18n, choices=lambda: path_choices(get_datasets_list()))
         dataset_creator = gr.Checkbox(
             label=i18n("Dataset Creator"),
             value=False,
             interactive=True,
-            visible=True,
+            visible=not managed(),
         )
         with gr.Column(visible=False) as dataset_creator_settings:
             with gr.Accordion(i18n("Dataset Creator")):
@@ -987,11 +989,12 @@ def train_tab():
                 inputs=[dataset_creator],
                 outputs=[dataset_creator_settings],
             )
-            upload_audio_dataset.upload(
-                fn=save_drop_dataset_audio,
-                inputs=[upload_audio_dataset, dataset_name],
-                outputs=[upload_audio_dataset, dataset_path],
-            )
+            if not managed():
+                upload_audio_dataset.upload(
+                    fn=save_drop_dataset_audio,
+                    inputs=[upload_audio_dataset, dataset_name],
+                    outputs=[upload_audio_dataset, dataset_path],
+                )
             embedder_model.change(
                 fn=toggle_visible_embedder_custom,
                 inputs=[embedder_model],

@@ -201,6 +201,9 @@ with gr.Blocks(
         },
         i18n,
     )
+    if os.environ.get("APPLIO_MANAGED"):
+        from assets.file_picker import install_picker_bridge
+        install_picker_bridge()
 
 if os.environ.get("APPLIO_MANAGED"):
     from assets.i18n import managed as managed_i18n

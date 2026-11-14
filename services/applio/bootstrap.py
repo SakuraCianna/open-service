@@ -55,6 +55,7 @@ def replace_app_link(app, relative, target, preserve=False):
         if destination.is_dir():
             if preserve:
                 shutil.copytree(destination, target, dirs_exist_ok=True,
+                                ignore=shutil.ignore_patterns(".gitkeep"),
                                 copy_function=lambda src, dst: dst if Path(dst).exists() else shutil.copy2(src, dst))
             backup = app / ".open-service-image" / relative
             backup.parent.mkdir(parents=True, exist_ok=True)
@@ -95,8 +96,41 @@ def link_public_files(source, destination, trusted=None):
                 trusted[str(target)] = str(entry.resolve())
 
 
+def remove_legacy_audio_placeholder(workspace):
+    if sys.platform != "linux":
+        return False
+    workspace = Path(workspace).absolute()
+    if ".." in workspace.parts:
+        return False
+    opened = []
+    try:
+        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+        directory = os.open(workspace.anchor, flags)
+        opened.append(directory)
+        for part in (*workspace.parts[1:], "audios", "audio-others"):
+            directory = os.open(part, flags, dir_fd=directory)
+            opened.append(directory)
+        marker = os.open(".gitkeep", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=directory)
+        opened.append(marker)
+        metadata = os.fstat(marker)
+        if not stat.S_ISREG(metadata.st_mode) or metadata.st_size != 0:
+            return False
+        current = os.stat(".gitkeep", dir_fd=directory, follow_symlinks=False)
+        if not stat.S_ISREG(current.st_mode) or current.st_size != 0 or (current.st_dev, current.st_ino) != (metadata.st_dev, metadata.st_ino):
+            return False
+        # Only this image-seeded entry is eligible; user directories are never scanned.
+        os.unlink(".gitkeep", dir_fd=directory)
+        return True
+    except OSError:
+        return False
+    finally:
+        for descriptor in reversed(opened):
+            os.close(descriptor)
+
+
 def prepare_workspace(app, workspace, public):
     app = app.resolve(strict=True)
+    workspace_input = workspace
     workspace = workspace.resolve(strict=True)
     if workspace == app or workspace.is_relative_to(app):
         raise ValueError("Workspace must be mounted separately from application code")
@@ -173,6 +207,7 @@ def prepare_workspace(app, workspace, public):
     for relative, target in links.items():
         replace_app_link(app, relative, workspace / target, preserve=True)
         trusted[str(app / relative)] = str((workspace / target).resolve())
+    remove_legacy_audio_placeholder(workspace_input)
     replace_app_link(app, "assets/config.json", config)
     trusted[str(app / "assets/config.json")] = str(config.resolve())
     # Scripts keep their relative resource names, while incidental outputs and

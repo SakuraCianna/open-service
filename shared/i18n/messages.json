@@ -1,4 +1,44 @@
 {
+  "applio.import_path": {
+    "zh-CN": "请选择自己网盘中的文件或文件夹",
+    "en": "Choose a file or folder from your own Drive"
+  },
+  "applio.import_type": {
+    "zh-CN": "文件类型不符合当前用途：{name}。音频文件夹中不能混入文档或其他文件",
+    "en": "This file does not match the selected use: {name}. Audio folders cannot contain documents or other files"
+  },
+  "applio.import_unsafe": {
+    "zh-CN": "无法导入链接或不安全的路径：{name}",
+    "en": "Links and unsafe paths cannot be imported: {name}"
+  },
+  "applio.import_read_failed": {
+    "zh-CN": "无法读取导入内容：{name}",
+    "en": "Could not read the import: {name}"
+  },
+  "applio.import_empty": {
+    "zh-CN": "这个文件夹中没有音频文件：{name}",
+    "en": "This folder contains no audio files: {name}"
+  },
+  "applio.import_changed": {
+    "zh-CN": "导入时源文件发生了变化，请重试：{name}",
+    "en": "The source changed during import. Try again: {name}"
+  },
+  "applio.import_too_many": {
+    "zh-CN": "文件夹最多包含 4096 个文件或子目录，层级最多 32 层：{name}",
+    "en": "Folders may contain up to 4096 files and directories with at most 32 levels: {name}"
+  },
+  "applio.import_audio_invalid": {
+    "zh-CN": "不是有效的纯音频文件：{name}。请移除文档、视频或损坏的音频后重试",
+    "en": "This is not a valid audio-only file: {name}. Remove documents, videos or damaged audio and try again"
+  },
+  "applio.import_probe_unavailable": {
+    "zh-CN": "音频检查暂时不可用，请重试",
+    "en": "Audio validation is unavailable. Try again"
+  },
+  "applio.import_save_failed": {
+    "zh-CN": "无法将导入内容存入网盘：{name}",
+    "en": "Could not save the import to Drive: {name}"
+  },
   "request.invalid": {
     "zh-CN": "请求参数无效",
     "en": "Invalid request parameters"

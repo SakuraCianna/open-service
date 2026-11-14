@@ -3,6 +3,8 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Copy, ExternalLink, Globe, LoaderCircle, Lock, Share2, Upload, X } from 'lucide-react';
 import { formatBytes } from '../utils/sha256';
 import { copyText } from '../utils/clipboard';
+import { ApplioFilePicker, type ApplioUploadResult } from './ApplioFilePicker';
+import { importedPathMatches, readPickRequest, type ApplioPickRequest } from '../utils/applioPicker';
 
 interface ModelEntry {
   name: string;
@@ -32,7 +34,7 @@ interface Workspace {
 interface Props {
   userEmail: string;
   notify: (type: 'ok' | 'err', text: string) => void;
-  onQuickUpload: (file: File, targetDir: string) => Promise<void>;
+  onQuickUpload: (file: File, targetDir: string) => Promise<ApplioUploadResult>;
   pendingAudio?: { ownerEmail: string; path: string; requestId: string } | null;
   onAudioHandled?: (requestId: string) => void;
 }
@@ -53,6 +55,10 @@ export const ApplioView: React.FC<Props> = ({ userEmail, notify, onQuickUpload, 
   const [modelOperation, setModelOperation] = useState<string | null>(null);
   const [modelError, setModelError] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
+  const [picker, setPicker] = useState<(ApplioPickRequest & { owner: string; runtime: string }) | null>(null);
+  const pickerRef = useRef(picker);
+  pickerRef.current = picker;
+  const pickerDelivery = useRef<{ finish: (ok: boolean) => void; cancel: () => void } | null>(null);
   const mounted = useRef(true);
   const requests = useRef(new Set<AbortController>());
   const workspaceRequest = useRef<AbortController | null>(null);
@@ -187,8 +193,66 @@ export const ApplioView: React.FC<Props> = ({ userEmail, notify, onQuickUpload, 
   const busy = Boolean(runtimeAction || modelOperation || uploading);
   const running = ownsRuntime && workspace?.gradio_running;
   const showFrame = ownsRuntime && frameRuntime?.ownerEmail === userEmail;
+  const pickerContext = useRef({ owner: userEmail, runtime: frameRuntime?.runtimeId, show: showFrame });
+  pickerContext.current = { owner: userEmail, runtime: frameRuntime?.runtimeId, show: showFrame };
   const retryStatus = Boolean(workspaceError || workspace?.runtime_state === 'unknown');
   const canStart = !loading && !occupiedByOther && !runtimeAction && (retryStatus || !ownsRuntime || startupError || workspace?.runtime_state === 'stopped');
+
+  useEffect(() => {
+    setPicker(null);
+    const receive = (event: MessageEvent) => {
+      if (!showFrame || !frameRuntime?.runtimeId || event.origin !== location.origin || event.source !== nativeFrame.current?.contentWindow) return;
+      const request = readPickRequest(event.data);
+      if (request && !pickerRef.current) {
+        const next = { ...request, owner: userEmail, runtime: frameRuntime.runtimeId };
+        pickerRef.current = next;
+        setPicker(next);
+      } else if (event.data?.type === 'open-service:file-selected' && pickerRef.current
+        && event.data.requestId === pickerRef.current.requestId && event.data.target === pickerRef.current.target && typeof event.data.ok === 'boolean') {
+        pickerDelivery.current?.finish(event.data.ok);
+      }
+    };
+    window.addEventListener('message', receive);
+    return () => {
+      window.removeEventListener('message', receive);
+      pickerDelivery.current?.cancel();
+      pickerDelivery.current = null;
+      pickerRef.current = null;
+    };
+  }, [userEmail, frameRuntime?.runtimeId, showFrame]);
+
+  const pickerIsCurrent = (selected: NonNullable<typeof picker>) => mounted.current && pickerContext.current.show
+    && pickerContext.current.owner === selected.owner && pickerContext.current.runtime === selected.runtime;
+  const closePicker = () => {
+    const selected = pickerRef.current;
+    if (selected && pickerIsCurrent(selected)) nativeFrame.current?.contentWindow?.postMessage({
+      type: 'open-service:file-picked', requestId: selected.requestId, target: selected.target, cancelled: true,
+    }, location.origin);
+    pickerDelivery.current?.cancel(); pickerDelivery.current = null;
+    pickerRef.current = null; setPicker(null);
+  };
+  const deliverPickedFile = (path: string) => {
+    const selected = pickerRef.current;
+    if (!selected || !pickerIsCurrent(selected) || !importedPathMatches(selected.target, path)) return Promise.reject(new DOMException('Aborted', 'AbortError'));
+    return new Promise<void>((resolve, reject) => {
+      let done = false;
+      const finish = (ok: boolean, aborted = false) => {
+        if (done) return;
+        done = true; clearInterval(timer); clearTimeout(timeout); pickerDelivery.current = null;
+        if (ok && pickerIsCurrent(selected)) {
+          pickerRef.current = null; setPicker(null); void loadWorkspace(true); resolve();
+        } else reject(aborted ? new DOMException('Aborted', 'AbortError') : new Error(msg('applio.pickerSelectionFailed')));
+      };
+      const send = () => {
+        if (!pickerIsCurrent(selected)) { finish(false, true); return; }
+        nativeFrame.current?.contentWindow?.postMessage({ type: 'open-service:file-picked', requestId: selected.requestId, target: selected.target, path }, location.origin);
+      };
+      const timer = setInterval(send, 700);
+      const timeout = setTimeout(() => finish(false), 30000);
+      pickerDelivery.current = { finish, cancel: () => finish(false, true) };
+      send();
+    });
+  };
 
   useEffect(() => {
     if (!pendingAudio || pendingAudio.ownerEmail !== userEmail || !showFrame || !running) return;
@@ -232,7 +296,7 @@ export const ApplioView: React.FC<Props> = ({ userEmail, notify, onQuickUpload, 
       <div className="flex flex-wrap items-center gap-2 text-xs">
         <button type="button" aria-expanded={sharingOpen} aria-controls="applio-model-sharing" onClick={() => setSharingOpen((open) => !open)} className="inline-flex items-center gap-1.5 rounded-full bg-white px-3.5 py-2 text-[#444746] hover:bg-[#E8F0FE]"><Share2 className="h-3.5 w-3.5" />{tr("applio.text_c5a654372c")}</button>
         {ownsRuntime && <button type="button" disabled={Boolean(runtimeAction)} onClick={() => { void controlRuntime('stop_docker'); }} className="rounded-full bg-white px-3.5 py-2 text-[#B3261E] disabled:opacity-40">{tr("applio.text_cc3d94550a")}</button>}
-        {showFrame && <a href={gradioUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 rounded-full bg-[#D3E3FD] px-3.5 py-2 text-[#041E49]"><ExternalLink className="h-3.5 w-3.5" />{tr("applio.text_1a1281a5e5")}</a>}
+        {showFrame && <a href="/applio" target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 rounded-full bg-[#D3E3FD] px-3.5 py-2 text-[#041E49]"><ExternalLink className="h-3.5 w-3.5" />{tr("applio.text_1a1281a5e5")}</a>}
       </div>
     </div>
 
@@ -297,5 +361,8 @@ export const ApplioView: React.FC<Props> = ({ userEmail, notify, onQuickUpload, 
       <p className="max-w-lg break-words text-xs leading-6 text-[#5F6368]">{occupiedByOther ? tr("applio.text_cc2115c876", { p0: workspace?.occupied_by_email }) : displayMessage(error || apiMessage(workspace, 'container_note')) || tr("applio.text_ff18d397f8")}</p>
       {canStart && <button type="button" disabled={busy} onClick={() => { if (retryStatus) void loadWorkspace(true); else void controlRuntime('start_docker'); }} className="mt-1 rounded-full bg-[#0B57D0] px-5 py-2.5 text-xs text-white disabled:opacity-40">{error ? tr("applio.text_b8784c8dd5") : tr("applio.text_0285c3077a")}</button>}
     </div>}
+    {picker && pickerIsCurrent(picker) && <ApplioFilePicker key={`${picker.owner}:${picker.runtime}:${picker.requestId}`} request={picker}
+      accountKey={`${picker.owner}:${picker.runtime}`} isCurrent={() => pickerIsCurrent(picker)} onUpload={onQuickUpload}
+      onSelected={deliverPickedFile} onClose={closePicker} />}
   </section>;
 };

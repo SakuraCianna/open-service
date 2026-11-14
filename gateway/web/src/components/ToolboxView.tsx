@@ -25,8 +25,8 @@ export const ToolboxView: React.FC<Props> = ({ notify, onUploadAudio }) => {
   const [visited, setVisited] = useState<Set<Tab>>(() => new Set(['convert']));
   const buttons = useRef<Array<HTMLButtonElement | null>>([]);
   const select = (id: Tab) => { setActive(id); setVisited((old) => new Set([...old, id])); };
-  return <div className="min-w-0 rounded-3xl border border-[#E0E4EB] bg-white p-4 sm:p-7" aria-label={tr("toolbox.text_deebb61dcf")}>
-    <div role="tablist" aria-label={tr("toolbox.text_4a4890026b")} className="mb-7 grid grid-cols-2 gap-2 rounded-2xl bg-[#F0F4F9] p-1.5 sm:grid-cols-4">
+  return <div className="flex h-full min-h-0 min-w-0 flex-col rounded-3xl border border-[#E0E4EB] bg-white p-4 sm:p-7" aria-label={tr("toolbox.text_deebb61dcf")}>
+    <div role="tablist" aria-label={tr("toolbox.text_4a4890026b")} className="mb-7 grid shrink-0 grid-cols-2 gap-2 rounded-2xl bg-[#F0F4F9] p-1.5 sm:grid-cols-4">
       {tabs.map((tab, index) => <button key={tab.id} type="button" role="tab" aria-selected={active === tab.id} aria-controls={'tool-' + tab.id} id={'tab-' + tab.id}
         ref={(element) => { buttons.current[index] = element; }} tabIndex={active === tab.id ? 0 : -1}
         onClick={() => select(tab.id)} onKeyDown={(event) => {
@@ -42,7 +42,8 @@ export const ToolboxView: React.FC<Props> = ({ notify, onUploadAudio }) => {
         <tab.icon className="h-4 w-4" />{displayMessage(tab.name)}
       </button>)}
     </div>
-    {tabs.filter((tab) => visited.has(tab.id)).map((tab) => <section key={tab.id} id={'tool-' + tab.id} role="tabpanel" aria-labelledby={'tab-' + tab.id} hidden={active !== tab.id}>
+    {tabs.filter((tab) => visited.has(tab.id)).map((tab) => <section key={tab.id} id={'tool-' + tab.id} role="tabpanel" aria-labelledby={'tab-' + tab.id} hidden={active !== tab.id}
+      className={`min-h-0 min-w-0 flex-1 ${tab.id === 'convert' || tab.id === 'data' ? 'overflow-hidden' : 'overflow-y-auto'}`}>
       <LazyPanel>
       {tab.id === 'audio' ? <AudioTools notify={notify} onUploadAudio={onUploadAudio} active={active === 'audio'} />
         : tab.id === 'image' ? <ImageTools notify={notify} />

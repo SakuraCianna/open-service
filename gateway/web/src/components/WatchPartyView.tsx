@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { FileItem, SessionUser } from '../types';
 import { copyText } from '../utils/clipboard';
+import { Select } from './Select';
 import { parseRoomEntry } from '../utils/roomEntry';
 import { reconnectDelay } from '../utils/watchConnection';
 
@@ -812,14 +813,14 @@ export const WatchPartyView: React.FC<Props> = ({
             </div>
             {activeRoom.video_source_type === 'drive' && <div className="flex flex-wrap items-center gap-2 px-1 text-xs text-[#5F6368]">
               <label className="flex min-w-0 items-center gap-2">{tr('watchparty.subtitleLabel')}
-                <select aria-label={tr('watchparty.subtitleLabel')} data-testid="watch-subtitle-select" value={activeRoom.subtitle_path || ''}
+                <Select aria-label={tr('watchparty.subtitleLabel')} data-testid="watch-subtitle-select" value={activeRoom.subtitle_path || ''}
                   disabled={!canControl || subtitleBusy || subtitleLoading} onChange={(event) => { void selectSubtitle(event.target.value); }}
                   className="min-w-0 max-w-64 rounded-full border border-[#DADCE0] bg-white px-3 py-2 text-[#444746] disabled:opacity-40">
                   <option value="">{tr('watchparty.subtitleOff')}</option>
                   {activeRoom.subtitle_path && !subtitleItems.some((item) => item.rel_path === activeRoom.subtitle_path)
                     && <option value={activeRoom.subtitle_path}>{activeRoom.subtitle_path.split('/').pop()}</option>}
                   {subtitleItems.map((item) => <option key={item.rel_path} value={item.rel_path}>{item.name}</option>)}
-                </select>
+                </Select>
               </label>
               {subtitleLoading ? <span role="status">{tr('watchparty.subtitleLoading')}</span>
                 : subtitleListError ? <span role="alert">{displayMessage(subtitleListError)} <button type="button" disabled={!live} onClick={() => setSubtitleReload((value) => value + 1)} className="text-[#0B57D0]">{tr('common.retry')}</button></span>
@@ -900,7 +901,7 @@ export const WatchPartyView: React.FC<Props> = ({
               {driveVideos.length > 0 && (
                 <div>
                   <label className="block text-xs text-[#444746] mb-1">{tr("watchparty.text_eead5babc7")}</label>
-                  <select
+                  <Select aria-label={tr('watchparty.text_eead5babc7')}
                     value={switchCandidates.some((item) => item.rel_path === switchPath) ? switchPath : ''}
                     onChange={(e) => setSwitchPath(e.target.value)}
                     className="w-full px-3.5 py-2 rounded-xl border border-[#E1E3E1] text-xs"
@@ -911,7 +912,7 @@ export const WatchPartyView: React.FC<Props> = ({
                         {v.rel_path}
                       </option>
                     ))}
-                  </select>
+                  </Select>
                 </div>
               )}
               <div>
@@ -1038,7 +1039,7 @@ export const WatchPartyView: React.FC<Props> = ({
               </div>
 
               {driveVideos.length > 0 ? (
-                <select
+                <Select aria-label={tr('watchparty.text_eead5babc7')}
                   data-testid="watch-create-source"
                   value={videoPathOrUrl}
                   onChange={(e) => setVideoPathOrUrl(e.target.value)}
@@ -1050,7 +1051,7 @@ export const WatchPartyView: React.FC<Props> = ({
                       {v.rel_path}
                     </option>
                   ))}
-                </select>
+                </Select>
               ) : (
                 <input
                   type="text"

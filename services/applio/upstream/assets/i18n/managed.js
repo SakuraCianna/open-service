@@ -94,5 +94,54 @@ async () => {
         input.dispatchEvent(new Event("input", { bubbles: true }));
         requestAnimationFrame(() => button.click());
     });
+    const fileTargets = new Set(["voice-model", "index", "inference-audio", "blend-a", "blend-b", "batch-input", "dataset"]);
+    let fileRequest = null;
+    let lastFileResult = null;
+    window.__openServiceFilePicker = {
+        request(target, source = "drive") {
+            if (!fileTargets.has(target) || !["drive", "upload"].includes(source)) return;
+            if (fileRequest) return;
+            if (window.parent === window) {
+                window.open("/applio", "_blank", "noopener");
+                return;
+            }
+            const requestId = typeof crypto.randomUUID === "function" ? crypto.randomUUID() :
+                `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+            fileRequest = { target, requestId, source };
+            window.parent.postMessage({ type: "open-service:pick-file", ...fileRequest }, location.origin);
+        },
+        complete(result) {
+            if (!fileRequest || result?.requestId !== fileRequest.requestId || result?.target !== fileRequest.target || typeof result.ok !== "boolean") return;
+            if (result.ok || result.cancelled === true) {
+                lastFileResult = result;
+                fileRequest = null;
+            }
+            window.parent.postMessage({ type: "open-service:file-selected", ...result }, location.origin);
+        },
+    };
+    window.addEventListener("message", event => {
+        if (event.source !== window.parent || event.origin !== location.origin || window.parent === window) return;
+        const data = event.data;
+        if (data?.type !== "open-service:file-picked" || !fileTargets.has(data.target)) return;
+        if (lastFileResult?.requestId === data.requestId && lastFileResult.target === data.target) {
+            window.parent.postMessage({ type: "open-service:file-selected", ...lastFileResult }, location.origin);
+            return;
+        }
+        if (!fileRequest || data.requestId !== fileRequest.requestId || data.target !== fileRequest.target) return;
+        if (data.cancelled === true) {
+            window.__openServiceFilePicker.complete({ requestId: data.requestId, target: data.target, ok: false, cancelled: true });
+            return;
+        }
+        if (typeof data.path !== "string" || data.path.length > 4096) return;
+        const input = document.querySelector("#open-service-picker-input textarea, #open-service-picker-input input");
+        const button = document.querySelector("button#open-service-picker-select, #open-service-picker-select button");
+        if (!input || !button) return;
+        const setter = Object.getOwnPropertyDescriptor(input instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype, "value").set;
+        setter.call(input, JSON.stringify({ requestId: data.requestId, target: data.target, path: data.path }));
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        requestAnimationFrame(() => {
+            if (fileRequest?.requestId === data.requestId && fileRequest.target === data.target) button.click();
+        });
+    });
     apply(locale);
 }

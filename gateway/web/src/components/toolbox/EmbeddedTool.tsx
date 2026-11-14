@@ -62,26 +62,26 @@ export function EmbeddedTool({ tool }: { tool: Tool }) {
     setLoaded(true);
   };
 
-  return <div className="min-w-0">
-    {opened && <div className="mb-2 flex justify-end">
+  return <div className="flex h-full min-h-0 min-w-0 flex-col">
+    {opened && <div className="mb-2 flex shrink-0 justify-end">
       <a href={application.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs text-[#0B57D0] hover:bg-[#E8F0FE]">
         <ExternalLink className="h-3.5 w-3.5" />{tr("embeddedtool.text_1a1281a5e5")}</a>
     </div>}
-    {error && <div role="alert" className="mb-3 flex flex-wrap items-center justify-between gap-3 rounded-xl bg-[#FCE8E6] px-4 py-3 text-sm text-[#B3261E]">
+    {error && <div role="alert" className="mb-3 flex shrink-0 flex-wrap items-center justify-between gap-3 rounded-xl bg-[#FCE8E6] px-4 py-3 text-sm text-[#B3261E]">
       <span>{displayMessage(error)}</span>
       <button type="button" disabled={checking} onClick={retry} className="rounded-full bg-white px-4 py-2 text-xs disabled:opacity-40">{tr("embeddedtool.text_b8784c8dd5")}</button>
     </div>}
     {!opened && !error && <div role="status" className="flex min-h-64 items-center justify-center gap-2 text-sm text-[#5F6368]">
       <LoaderCircle className="h-4 w-4 animate-spin" />{tr('common.openingTool', { name: displayMessage(application.name) })}
     </div>}
-    {opened && <div className="relative">
+    {opened && <div className="relative min-h-0 flex-1">
       {!loaded && <div role="status" className="absolute inset-x-0 top-5 flex justify-center gap-2 text-sm text-[#5F6368]">
         <LoaderCircle className="h-4 w-4 animate-spin" />{slow ? tr("embeddedtool.text_5d92d1536f") : tr("embeddedtool.text_f020e4630a")}
         {slow && <button type="button" onClick={() => { setError(''); setOpened(false); setLoaded(false); setAttempt((value) => value + 1); }} className="text-[#0B57D0]">{tr("embeddedtool.text_9f24062367")}</button>}
       </div>}
       <iframe ref={frame} src={application.url} title={displayMessage(application.name)} onLoad={onLoad}
         onError={() => setError(msg("embeddedtool.text_c378da2079"))}
-        className="h-[max(70dvh,600px)] w-full rounded-2xl border border-[#E1E3E1] bg-white" />
+        className="block h-full min-h-0 w-full rounded-2xl border border-[#E1E3E1] bg-white" />
     </div>}
   </div>;
 }

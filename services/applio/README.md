@@ -2,6 +2,8 @@
 
 完整源码位于 [`upstream/`](upstream/)，可以直接修改，并由本项目 Dockerfile 复制到镜像的 `/app`。
 
+受管界面复用原生 Gradio 控件，网盘文件/目录选择、电脑导入、路径与样本检查见 [文件选择适配](../../docs/APPLIO_FILE_PICKER.md)。
+
 - 官方仓库：https://github.com/IAHispano/Applio
 - 版本：3.7.1
 - 初始提交：`6f69726b140c615c8cc6831a7db8b7c5e48ba8af`
