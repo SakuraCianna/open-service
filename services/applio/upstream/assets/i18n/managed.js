@@ -65,5 +65,34 @@ async () => {
         }
     });
     window.__openServiceLocaleBridge = { get locale() { return locale; } };
+    let handoff = null;
+    let lastHandoff = null;
+    window.__openServiceUVRBridge = {
+        complete(result) {
+            if (!handoff || result?.requestId !== handoff.requestId) return;
+            lastHandoff = result;
+            handoff = null;
+            window.parent.postMessage({ type: "open-service:uvr-selected", ...result }, location.origin);
+        },
+    };
+    window.addEventListener("message", event => {
+        if (event.source !== window.parent || event.origin !== location.origin || window.parent === window) return;
+        const data = event.data;
+        if (data?.type !== "open-service:uvr-select" || !/^[A-Za-z0-9-]{1,80}$/.test(data.requestId || "") || typeof data.path !== "string") return;
+        if (lastHandoff?.requestId === data.requestId) {
+            window.parent.postMessage({ type: "open-service:uvr-selected", ...lastHandoff }, location.origin);
+            return;
+        }
+        if (handoff) return;
+        document.querySelector(".applio-nav-plugins")?.click();
+        const input = document.querySelector("#uvr-portal-input textarea, #uvr-portal-input input");
+        const button = document.querySelector("button#uvr-portal-select, #uvr-portal-select button");
+        if (!input || !button) return;
+        handoff = data;
+        const setter = Object.getOwnPropertyDescriptor(input instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype, "value").set;
+        setter.call(input, JSON.stringify({ requestId: data.requestId, path: data.path }));
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        requestAnimationFrame(() => button.click());
+    });
     apply(locale);
 }

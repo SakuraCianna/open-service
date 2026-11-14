@@ -176,7 +176,10 @@ export async function runToolboxBrowser({ onProgress } = {}) {
         } else if (url.pathname === '/api/toolbox/media') {
           const payload = JSON.parse(request.postData); mediaExports.push(payload);
           const duration = payload.operation === 'trim_for_applio' ? Number(payload.end_time)-Number(payload.start_time) : 16;
-          const rel = `applio/outputs/${payload.operation === 'mix_vocal_inst' ? '混音试听' : '裁剪片段'}.wav`;
+          const stem = path.posix.basename(payload.input_rel_path).replace(/\.[^.]+$/, '');
+          const mixing = payload.operation === 'mix_vocal_inst';
+          const extension = mixing ? 'mp3' : payload.operation === 'convert' ? payload.target_format : 'wav';
+          const rel = `${mixing ? 'applio/outputs' : 'applio/audios'}/${stem}_${payload.operation}(1).${extension}`;
           waves.set(rel, duration); value = { ok: true, output_rel_path: rel, message: '已保存到网盘' };
         } else if (url.pathname === '/api/drive/download') {
           const rel = url.searchParams.get('path') || '';
@@ -280,6 +283,9 @@ export async function runToolboxBrowser({ onProgress } = {}) {
     }
     const range=await evaluate(`[Number(document.querySelector('[aria-label="裁剪起点秒数"]').value),Number(document.querySelector('[aria-label="裁剪终点秒数"]').value)]`);
     assert.ok(range[0]>2&&range[0]<4&&range[1]>8&&range[1]<10,JSON.stringify(range));
+    const shades=await evaluate(`(()=>{const group=document.querySelector('#tool-audio [data-testid="audio-selection-shades"]');return {events:getComputedStyle(group).pointerEvents,opacity:Number(group.getAttribute('opacity')),before:Number(group.querySelector('[data-selection-side="before"]').getAttribute('width')),after:Number(group.querySelector('[data-selection-side="after"]').getAttribute('width'))}})()`);
+    assert.equal(shades.events,'none');assert.ok(shades.opacity>0&&shades.opacity<1);
+    assert.ok(Math.abs(shades.before-800*range[0]/12)<1&&Math.abs(shades.after-800*(1-range[1]/12))<1,JSON.stringify(shades));
     await evaluate(`void (window.__audioChoice = document.querySelector('#tool-audio select'))`);
     await click('English');
     await waitFor(`document.querySelector('#tool-audio [aria-label="Choose audio"]') !== null`);
@@ -291,15 +297,21 @@ export async function runToolboxBrowser({ onProgress } = {}) {
     await pause(150);
     assert.ok(await evaluate(`document.querySelector('#tool-audio audio').currentTime>=${range[0]-0.1}`));
     await evaluate(`document.querySelector('#tool-audio [aria-label="暂停试听"]').click()`);
-    await click('导出片段','#tool-audio');
+    assert.equal(await evaluate(`document.querySelector('#tool-audio [data-testid="audio-suggested-name"]').textContent`),'录音示例(1)_trim_for_applio.wav');
+    await click('另存为新文件','#tool-audio');
     await waitFor(`document.querySelector('#tool-audio a[download]')!==null`);
     assert.equal(mediaExports[0].operation,'trim_for_applio');
     assert.ok(Math.abs(Number(mediaExports[0].start_time)-range[0])<0.03);
     assert.ok(Math.abs(Number(mediaExports[0].end_time)-range[1])<0.03);
+    assert.equal(await evaluate(`document.querySelector('#tool-audio [data-testid="audio-output-name"]').textContent`),'录音示例(1)_trim_for_applio(1).wav');
+    assert.equal(await evaluate(`new URL(document.querySelector('#tool-audio a[download]').href).searchParams.get('path')`),'applio/audios/录音示例(1)_trim_for_applio(1).wav');
     await screenshotsFor('audio'); notify('Audio upload, real pointer trim, preview and export passed');
 
     await click('混音','#tool-audio');
     await waitFor(`document.querySelectorAll('#tool-audio [aria-label="音频波形"]').length===2`);
+    await waitFor(`document.querySelectorAll('#tool-audio [data-wave-timeline]').length===2&&[...document.querySelectorAll('#tool-audio [data-wave-timeline]')].every(node=>node.firstElementChild.textContent==='00:00'&&node.lastElementChild.textContent==='00:16')`);
+    assert.equal(await evaluate(`document.querySelectorAll('#tool-audio [data-wave-origin="0"]').length`),2);
+    assert.equal(await evaluate(`document.querySelector('#tool-audio [data-testid="audio-suggested-name"]').textContent`),'录音示例(1)_mix_vocal_inst.mp3');
     await setValue('#tool-audio [aria-label="人声音量"]','1.4'); await setValue('#tool-audio [aria-label="伴奏音量"]','0.55');
     await evaluate(`document.querySelector('#tool-audio [aria-label="试听混音"]').click()`);
     await waitFor(`!document.querySelectorAll('#tool-audio audio')[0].paused && !document.querySelectorAll('#tool-audio audio')[1].paused`);
@@ -316,9 +328,10 @@ export async function runToolboxBrowser({ onProgress } = {}) {
     await evaluate(`HTMLMediaElement.prototype.play=window.__originalPlay;delete window.__originalPlay`);
     await evaluate(`document.querySelector('#tool-audio [aria-label="试听混音"]').click()`);
     await waitFor(`[...document.querySelectorAll('#tool-audio audio')].slice(0,2).every(audio=>!audio.paused)`);
-    await click('导出混音','#tool-audio');
+    await click('另存为新文件','#tool-audio');
     await waitFor(`document.querySelector('#tool-audio a[download]')?.href.includes('mix') || document.querySelector('#tool-audio a[download]')?.href.includes(encodeURIComponent('混音试听'))`);
     assert.equal(mediaExports.at(-1).vocal_volume,1.4); assert.equal(mediaExports.at(-1).inst_volume,0.55);
+    assert.equal(await evaluate(`document.querySelector('#tool-audio [data-testid="audio-output-name"]').textContent`),'录音示例(1)_mix_vocal_inst(1).mp3');
     await screenshotsFor('mix');
     await evaluate(`document.querySelector('#tool-audio audio[controls]').play()`);
     await waitFor(`!document.querySelector('#tool-audio audio[controls]').paused`);
@@ -338,15 +351,19 @@ export async function runToolboxBrowser({ onProgress } = {}) {
 
     await evaluate(`(async () => {const canvas=document.createElement('canvas');canvas.width=1600;canvas.height=1000;const context=canvas.getContext('2d');const gradient=context.createLinearGradient(0,0,1600,1000);gradient.addColorStop(0,'#0b57d0');gradient.addColorStop(.55,'#78a8f7');gradient.addColorStop(1,'#188038');context.fillStyle=gradient;context.fillRect(0,0,1600,1000);for(let i=0;i<18;i++){context.fillStyle='rgba(255,255,255,'+(0.04+i*.006)+')';context.beginPath();context.arc(120+i*85,700-Math.sin(i)*190,160,0,Math.PI*2);context.fill()}context.fillStyle='white';context.font='500 88px "Google Sans"';context.fillText('OPEN SERVICE',110,220);context.font='400 42px "Noto Sans SC"';context.fillText('本地图片处理 · 生成的测试素材',110,300);const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));const transfer=new DataTransfer();transfer.items.add(new File([blob],'toolbox-image.png',{type:'image/png'}));const input=document.querySelector('#tool-image input[type=file]');input.files=transfer.files;input.dispatchEvent(new Event('change',{bubbles:true}))})()`);
     await waitFor(`document.querySelector('#tool-image img[alt="处理后"]')!==null`);
-    await click('PNG无损，保留透明背景','#tool-image');
+    await evaluate(`document.querySelector('#tool-image [data-image-format="image/png"]').click()`);
+    assert.equal(await evaluate(`document.querySelector('#tool-image [data-image-format="image/png"]').getAttribute('aria-pressed')`),'true');
     assert.equal(await evaluate(`document.querySelector('#tool-image [aria-label="图片画质"]')===null`),true);
     await setValue('#tool-image [aria-label="图片输出宽度"]','800');
     await waitFor(`document.querySelector('#tool-image').innerText.includes('800 × 500') && document.querySelector('#tool-image a[download]')?.getAttribute('aria-disabled')==='false'`);
+    assert.equal(await evaluate(`document.querySelector('#tool-image [data-testid="image-target-resolution"]').selectedOptions[0].textContent`),'800 × 500');
+    assert.equal(await evaluate(`document.querySelector('#tool-image [role="img"][aria-label="锁定原始比例"]').closest('button')===null`),true);
     await setValue('#tool-image [aria-label="拖动对比处理前后的图片"]','72');
     await evaluate(`void (window.__imageBeforeLocale = document.querySelector('#tool-image img'))`);
     const imageSourceBeforeLocale = await evaluate(`window.__imageBeforeLocale.src`);
     await click('English');
     await waitFor(`document.querySelector('#tool-image [aria-label="Output image width"]')?.value === '800'`);
+    assert.equal(await evaluate(`document.querySelector('#tool-image [data-testid="image-target-resolution"]').selectedOptions[0].textContent`),'800 × 500');
     assert.equal(await evaluate(`document.querySelector('#tool-image img') === window.__imageBeforeLocale && document.querySelector('#tool-image h3').textContent === 'toolbox-image.png'`), true);
     assert.equal(await evaluate(`document.querySelector('#tool-image img').src`), imageSourceBeforeLocale);
     await click('中文');

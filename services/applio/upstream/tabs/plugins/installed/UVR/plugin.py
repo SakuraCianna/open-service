@@ -1,5 +1,8 @@
 """Applio's managed UVR interface."""
 
+import json
+import re
+
 import gradio as gr
 
 from rvc.lib.workspace import managed
@@ -66,6 +69,19 @@ def cancel_audio(request: gr.Request):
     return message("Cancelling" if runtime.request_cancel(session_key(request)) else "No separation is running")
 
 
+def select_portal_audio(payload):
+    request_id = None
+    try:
+        data = json.loads(payload)
+        request_id = data.get("requestId")
+        if not isinstance(request_id, str) or not re.fullmatch(r"[A-Za-z0-9-]{1,80}", request_id):
+            raise ValueError("Invalid request")
+        choices, selected = runtime.portal_audio_choice(data.get("path"))
+        return gr.update(choices=choices, value=selected), None, json.dumps({"requestId": request_id, "ok": True})
+    except (ValueError, TypeError, AttributeError, OSError, runtime.UvrError):
+        return gr.skip(), gr.skip(), json.dumps({"requestId": request_id, "ok": False})
+
+
 def applio_plugin():
     with gr.Row():
         uploaded = gr.File(label=text("Audio"), file_types=["audio"], type="filepath", elem_id="uvr-upload")
@@ -81,6 +97,17 @@ def applio_plugin():
         vocals = gr.Audio(label=text("Vocals"), interactive=False, elem_id="uvr-vocals")
         instrumental = gr.Audio(label=text("Instrumental"), interactive=False, elem_id="uvr-instrumental")
     diagnostics = gr.JSON(visible=False, elem_id="uvr-report")
+    if managed():
+        handoff = gr.Textbox(value="", visible="hidden", elem_id="uvr-portal-input")
+        select = gr.Button("", visible="hidden", elem_id="uvr-portal-select")
+        ack = gr.Textbox(value="", visible="hidden", interactive=True)
+        select.click(select_portal_audio, inputs=handoff, outputs=[personal, uploaded, ack],
+                     queue=False, show_progress="hidden", api_name=False).then(
+            fn=None, inputs=ack, outputs=None, queue=False,
+            js="""payload => {
+                try { window.__openServiceUVRBridge?.complete(JSON.parse(payload)); } catch {}
+            }""",
+        )
     refresh.click(lambda: gr.update(choices=runtime.personal_audio_choices()), outputs=personal, queue=False, api_name=False)
     uploaded.upload(lambda: gr.update(value=None), outputs=personal, queue=False, api_name=False)
     personal.input(lambda: gr.update(value=None), outputs=uploaded, queue=False, api_name=False)

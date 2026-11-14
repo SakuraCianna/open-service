@@ -28,8 +28,6 @@ import {
   DownloadCloud,
   Wrench,
   Layers,
-  Eye,
-  Edit3,
   Search,
   X,
   Film,
@@ -57,6 +55,7 @@ import { LanguageSwitch } from './components/LanguageSwitch';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { DriveMoveDialog, DriveOperationResults } from './components/DriveMoveDialog';
 import { DrivePreview, isPreviewable } from './components/DrivePreview';
+import { DriveRowActions } from './components/DriveRowActions';
 import { FirstPasswordDialog } from './components/FirstPasswordDialog';
 
 const PublicShareView = lazy(() => import('./components/PublicShareView').then((module) => ({ default: module.PublicShareView })));
@@ -163,6 +162,7 @@ const PortalApp: React.FC<{ location: ReturnType<typeof readLocation> }> = ({ lo
   const [driveScope, setDriveScope] = useState<'personal' | 'public'>('personal');
   const [currentPath, setCurrentPath] = useState<string>('');
   const [driveData, setDriveData] = useState<ListFilesResponse | null>(null);
+  const [driveLoadError, setDriveLoadError] = useState<{ scope: string; path: string; message: string } | null>(null);
   const driveViewRef = useRef({ scope: driveScope, path: currentPath });
   driveViewRef.current = { scope: driveScope, path: currentPath };
   const driveRequestRef = useRef<AbortController | null>(null);
@@ -199,6 +199,7 @@ const PortalApp: React.FC<{ location: ReturnType<typeof readLocation> }> = ({ lo
     scope: 'personal' | 'public';
     path: string;
   } | null>(null);
+  const [pendingUVRAudio, setPendingUVRAudio] = useState<{ ownerEmail: string; path: string; requestId: string } | null>(null);
 
   // 分片上传队列
   const [uploadQueue, setUploadQueue] = useState<UploadTaskProgress[]>([]);
@@ -238,6 +239,7 @@ const PortalApp: React.FC<{ location: ReturnType<typeof readLocation> }> = ({ lo
     accountGenerationRef.current += 1;
     accountRef.current = sessionUser;
     setUser(sessionUser);
+    setPendingUVRAudio(null);
     setLoginNotice(null);
   };
 
@@ -263,6 +265,7 @@ const PortalApp: React.FC<{ location: ReturnType<typeof readLocation> }> = ({ lo
     setServiceOperations({});
     setServiceErrors({});
     setDriveData(null);
+    setDriveLoadError(null);
     setDriveScope('personal');
     setCurrentPath('');
     setSearchQuery('');
@@ -372,6 +375,7 @@ const PortalApp: React.FC<{ location: ReturnType<typeof readLocation> }> = ({ lo
     driveRequestRef.current = controller;
     const sequence = ++driveRequestSequenceRef.current;
     const generation = accountGenerationRef.current;
+    setDriveLoadError(null);
     try {
       const res = await fetch(
         `/api/drive/files?scope=${encodeURIComponent(scope)}&path=${encodeURIComponent(relPath)}`,
@@ -382,10 +386,16 @@ const PortalApp: React.FC<{ location: ReturnType<typeof readLocation> }> = ({ lo
       if (res.ok) {
         setDriveData(data);
       } else {
-        notify('err', apiMessage(data) || msg("app.text_6ae2f82b9d"));
+        const message = apiMessage(data) || msg('app.text_6ae2f82b9d');
+        setDriveLoadError({ scope, path: relPath, message });
+        if (driveData?.scope === scope && driveData.current_path === relPath) notify('err', message);
       }
     } catch (e: any) {
-      if (!controller.signal.aborted && generation === accountGenerationRef.current) notify('err', e.message);
+      if (!controller.signal.aborted && generation === accountGenerationRef.current && sequence === driveRequestSequenceRef.current && scope === driveViewRef.current.scope && relPath === driveViewRef.current.path) {
+        const message = e.message || msg('app.text_6ae2f82b9d');
+        setDriveLoadError({ scope, path: relPath, message });
+        if (driveData?.scope === scope && driveData.current_path === relPath) notify('err', message);
+      }
     } finally {
       accountRequestsRef.current.delete(controller);
     }
@@ -438,6 +448,7 @@ const PortalApp: React.FC<{ location: ReturnType<typeof readLocation> }> = ({ lo
     setDriveBusy(false);
     setDriveActionError(null);
     setDriveResults([]);
+    setIsDraggingOver(false);
     setPreviewItem(null);
     setRenameTarget(null);
     setShareModalFile(null);
@@ -1022,6 +1033,7 @@ const PortalApp: React.FC<{ location: ReturnType<typeof readLocation> }> = ({ lo
 
   const breadcrumbs = currentPath ? currentPath.split('/').filter(Boolean) : [];
   const visibleDriveData = driveData?.scope === driveScope && driveData.current_path === currentPath ? driveData : null;
+  const visibleDriveError = driveLoadError?.scope === driveScope && driveLoadError.path === currentPath ? driveLoadError.message : null;
   const filteredDriveItems = (visibleDriveData?.items || []).filter((item) =>
     searchQuery.trim()
       ? item.name.toLowerCase().includes(searchQuery.trim().toLowerCase())
@@ -1029,6 +1041,7 @@ const PortalApp: React.FC<{ location: ReturnType<typeof readLocation> }> = ({ lo
   );
   const selectedItems = (visibleDriveData?.items || []).filter((item) => selectedPaths.has(item.rel_path));
   const allVisibleSelected = filteredDriveItems.length > 0 && filteredDriveItems.every((item) => selectedPaths.has(item.rel_path));
+  const sessionGeneration = accountGenerationRef.current;
 
   const renderFileIcon = (item: FileItem) => {
     if (item.is_dir) {
@@ -1290,9 +1303,9 @@ const PortalApp: React.FC<{ location: ReturnType<typeof readLocation> }> = ({ lo
               <div
                 onDragOver={(e) => {
                   e.preventDefault();
-                  setIsDraggingOver(true);
+                  if (canWriteDrive && !driveBusy && Array.from(e.dataTransfer.types).includes('Files')) setIsDraggingOver(true);
                 }}
-                onDragLeave={() => setIsDraggingOver(false)}
+                onDragLeave={(e) => { if (!(e.relatedTarget instanceof Node) || !e.currentTarget.contains(e.relatedTarget)) setIsDraggingOver(false); }}
                 onDrop={(e) => {
                   e.preventDefault();
                   setIsDraggingOver(false);
@@ -1304,8 +1317,8 @@ const PortalApp: React.FC<{ location: ReturnType<typeof readLocation> }> = ({ lo
                     );
                   }
                 }}
-                className={`bg-white rounded-3xl border p-6 space-y-5 transition ${
-                  isDraggingOver
+                className={`bg-white rounded-3xl border p-3 sm:p-6 space-y-5 transition ${
+                  isDraggingOver && canWriteDrive
                     ? 'border-[#0B57D0] ring-2 ring-[#D3E3FD]'
                     : 'border-[#E1E3E1]'
                 }`}
@@ -1493,24 +1506,32 @@ const PortalApp: React.FC<{ location: ReturnType<typeof readLocation> }> = ({ lo
 
                 {/* 文件列表 */}
                 <div className="overflow-x-auto">
-                  <table className="w-full text-left border-collapse">
-                    <thead>
+                  <table data-testid="drive-files" className="w-full table-fixed text-left border-collapse sm:table-auto">
+                    {Boolean(visibleDriveData?.items.length) && <thead>
                       <tr className="border-b border-[#E1E3E1] text-xs text-[#444746]">
-                        {canWriteDrive && <th className="w-10 py-3 pl-4"><input type="checkbox" data-testid="drive-select-all" aria-label={tr('common.selectVisible')} checked={allVisibleSelected}
+                        {canWriteDrive && <th className="w-6 py-3 pl-1 sm:w-10 sm:pl-4"><input type="checkbox" data-testid="drive-select-all" aria-label={tr('common.selectVisible')} checked={allVisibleSelected}
                           ref={(element) => { if (element) element.indeterminate = !allVisibleSelected && filteredDriveItems.some((item) => selectedPaths.has(item.rel_path)); }}
                           disabled={driveBusy || !filteredDriveItems.length} onChange={() => setSelectedPaths((old) => {
                             const next = new Set(old); for (const item of filteredDriveItems) { if (allVisibleSelected) next.delete(item.rel_path); else next.add(item.rel_path); } return next;
                           })} className="h-4 w-4 cursor-pointer accent-[#0B57D0]" /></th>}
-                        <th className="py-3 px-4 font-medium">{tr("app.text_d44e9b3d3b")}</th>
-                        <th className="py-3 px-4 font-medium">{tr("app.text_50db7447b9")}</th>
-                        <th className="py-3 px-4 font-medium">{tr("app.text_257bbcc44c")}</th>
-                        <th className="py-3 px-4 font-medium text-right">{tr("app.text_ed31fbb483")}</th>
+                        <th className="px-1 py-3 font-medium sm:px-4">{tr("app.text_d44e9b3d3b")}</th>
+                        <th className="hidden py-3 px-4 font-medium sm:table-cell">{tr("app.text_50db7447b9")}</th>
+                        <th className="hidden py-3 px-4 font-medium sm:table-cell">{tr("app.text_257bbcc44c")}</th>
+                        <th className={`px-1 py-3 text-right font-medium sm:w-auto sm:px-4 ${canWriteDrive ? 'w-[144px]' : 'w-[110px]'}`}>{tr("app.text_ed31fbb483")}</th>
                       </tr>
-                    </thead>
+                    </thead>}
                     <tbody className="divide-y divide-[#E1E3E1]/60 text-sm">
                       {filteredDriveItems.length === 0 && (
                         <tr>
-                          <td colSpan={canWriteDrive ? 5 : 4} className="py-12 text-center text-xs text-[#747775]">{tr("app.text_5b08400aac")}</td>
+                          <td colSpan={canWriteDrive ? 5 : 4} className="py-6 text-center">
+                            {!visibleDriveData ? visibleDriveError ? <div role="alert" className="space-y-3 py-8 text-sm text-[#B3261E]">{displayMessage(visibleDriveError)}<div><button type="button" onClick={() => { void loadDriveFiles(); }} className="rounded-full px-4 py-2 text-[#0B57D0] hover:bg-[#F0F4F9]">{tr('common.retry')}</button></div></div>
+                              : <p role="status" className="py-8 text-sm text-[#747775]">{tr('app.emptyLoading')}</p>
+                              : searchQuery.trim() ? <div data-testid="drive-empty-search" className="space-y-3 py-8 text-sm text-[#747775]"><p>{tr('app.emptyNoMatch')}</p><button type="button" onClick={() => setSearchQuery('')} className="rounded-full px-4 py-2 text-[#0B57D0] hover:bg-[#F0F4F9]">{tr('app.clearSearch')}</button></div>
+                              : canWriteDrive ? <div data-testid="drive-empty-upload" className={`flex min-h-56 flex-col items-center justify-center gap-4 rounded-2xl border-2 border-dashed p-6 transition-colors ${isDraggingOver ? 'border-[#0B57D0] bg-[#E8F0FE]' : 'border-[#DADCE0] bg-[#F8FAFD]'}`}>
+                                <Upload className="h-8 w-8 text-[#0B57D0]" /><p className="text-base font-medium text-[#1F1F1F]">{tr('app.emptyUploadTitle')}</p>
+                                <div className="flex flex-wrap justify-center gap-2"><button type="button" disabled={driveBusy} onClick={() => fileInputRef.current?.click()} className="rounded-full bg-[#0B57D0] px-5 py-2.5 text-sm font-medium text-white disabled:opacity-50">{tr('app.chooseFiles')}</button><button type="button" disabled={driveBusy} onClick={() => setShowMkdirModal(true)} className="rounded-full px-5 py-2.5 text-sm text-[#0B57D0] hover:bg-[#E8F0FE] disabled:opacity-50">{tr('app.text_84244abc71')}</button></div>
+                              </div> : <p data-testid="drive-empty-public" className="py-12 text-sm text-[#747775]">{tr('app.emptyPublic')}</p>}
+                          </td>
                         </tr>
                       )}
                       {filteredDriveItems.map((item) => {
@@ -1521,106 +1542,53 @@ const PortalApp: React.FC<{ location: ReturnType<typeof readLocation> }> = ({ lo
 
                         return (
                           <tr key={item.rel_path} className={selectedPaths.has(item.rel_path) ? 'bg-[#E8F0FE]/60 transition' : 'hover:bg-[#F8FAFD] transition'}>
-                            {canWriteDrive && <td className="py-3 pl-4"><input type="checkbox" data-drive-select={item.rel_path} aria-label={tr('common.selectItem', { name: item.name })} checked={selectedPaths.has(item.rel_path)} disabled={driveBusy}
+                            {canWriteDrive && <td className="py-3 pl-1 sm:pl-4"><input type="checkbox" data-drive-select={item.rel_path} aria-label={tr('common.selectItem', { name: item.name })} checked={selectedPaths.has(item.rel_path)} disabled={driveBusy}
                               onChange={() => setSelectedPaths((old) => { const next = new Set(old); if (next.has(item.rel_path)) next.delete(item.rel_path); else next.add(item.rel_path); return next; })} className="h-4 w-4 cursor-pointer accent-[#0B57D0]" /></td>}
-                            <td className="py-3 px-4">
+                            <td className="min-w-0 px-1 py-3 sm:px-4">
                               {item.is_dir ? (
                                 <button
                                   onClick={() => setCurrentPath(item.rel_path)}
-                                  className="inline-flex items-center gap-2.5 font-medium text-[#1F1F1F] hover:text-[#0B57D0] cursor-pointer"
+                                  title={item.name}
+                                  className="flex w-full min-w-0 items-center gap-1.5 font-medium text-[#1F1F1F] hover:text-[#0B57D0] cursor-pointer sm:inline-flex sm:w-auto sm:gap-2.5"
                                 >
                                   {renderFileIcon(item)}
-                                  <span>{item.name}</span>
+                                  <span className="min-w-0 truncate">{item.name}</span>
                                 </button>
                               ) : (
                                 <button
                                   onClick={() => openFilePreview(item)}
-                                  className="inline-flex items-center gap-2.5 text-[#1F1F1F] hover:text-[#0B57D0] cursor-pointer text-left"
+                                  title={item.name}
+                                  className="flex w-full min-w-0 items-center gap-1.5 text-[#1F1F1F] hover:text-[#0B57D0] cursor-pointer text-left sm:inline-flex sm:w-auto sm:gap-2.5"
                                 >
                                   {renderFileIcon(item)}
-                                  <span>{item.name}</span>
+                                  <span className="min-w-0 truncate">{item.name}</span>
                                 </button>
                               )}
                             </td>
-                            <td className="py-3 px-4 font-mono-google text-xs text-[#444746]">
+                            <td className="hidden py-3 px-4 font-mono-google text-xs text-[#444746] sm:table-cell">
                               {item.is_dir ? '—' : formatBytes(item.size)}
                             </td>
-                            <td className="py-3 px-4 text-xs text-[#444746]">
+                            <td className="hidden py-3 px-4 text-xs text-[#444746] sm:table-cell">
                               {item.modified_at
                                 ? new Date(item.modified_at * 1000).toLocaleString(getLocale())
                                 : '—'}
                             </td>
-                            <td className="py-3 px-4 text-right space-x-1 whitespace-nowrap">
-                              {!item.is_dir && (
-                                <>
-                                  <button
-                                    onClick={() => openFilePreview(item)}
-                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full hover:bg-[#E9EEF6] text-[#444746] text-xs font-medium transition cursor-pointer"
-                                  >
-                                    <Eye className="w-3.5 h-3.5" />{tr("app.text_13d61fea9f")}</button>
-
-                                  {isVideo && (
-                                    <button
-                                      onClick={() => {
-                                        setPreselectedWatchVideo({
-                                          scope: driveScope,
-                                          path: item.rel_path,
-                                        });
-                                        navigateToTab('watch');
-                                      }}
-                                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full hover:bg-[#D3E3FD] text-[#0B57D0] text-xs font-medium transition cursor-pointer"
-                                    >
-                                      <Tv className="w-3.5 h-3.5" />{tr("app.text_524540a004")}</button>
-                                  )}
-
-                                  {isAudio && (
-                                    <button
-                                      onClick={() => handleCopyToApplio(item)}
-                                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full hover:bg-[#D3E3FD] text-[#0B57D0] text-xs font-medium transition cursor-pointer"
-                                    >
-                                      <Mic2 className="w-3.5 h-3.5" />{tr("app.text_21f71474d4")}</button>
-                                  )}
-
-                                  <a
-                                    href={`/api/drive/download?scope=${encodeURIComponent(
-                                      driveScope
-                                    )}&path=${encodeURIComponent(item.rel_path)}`}
-                                    download={item.name}
-                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full hover:bg-[#D3E3FD] text-[#0B57D0] text-xs font-medium transition"
-                                  >
-                                    <Download className="w-3.5 h-3.5" />{tr("app.text_4673a23061")}</a>
-
-                                  <button
-                                    onClick={() => {
-                                      setShareModalFile(item.rel_path);
-                                      setShareDays(7);
-                                    }}
-                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full hover:bg-[#D3E3FD] text-[#0B57D0] text-xs font-medium transition cursor-pointer"
-                                  >
-                                    <Share2 className="w-3.5 h-3.5" />{tr("app.text_7e564575eb")}</button>
-                                </>
-                              )}
-
-                              {canWriteDrive && (
-                                <>
-                                  <button type="button" disabled={driveBusy} aria-label={tr('common.moveItem', { name: item.name })} onClick={() => askMoveFiles([item])} className="inline-flex items-center gap-1 rounded-full px-2.5 py-1.5 text-xs font-medium text-[#444746] transition hover:bg-[#E9EEF6] disabled:opacity-50"><FolderInput className="h-3.5 w-3.5" />{tr('common.move')}</button>
-                                  <button
-                                    disabled={driveBusy}
-                                    onClick={() => {
-                                      setRenameTarget(item);
-                                      setRenameValue(item.name);
-                                    }}
-                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full hover:bg-[#E9EEF6] text-[#444746] text-xs font-medium transition cursor-pointer"
-                                  >
-                                    <Edit3 className="w-3.5 h-3.5" />{tr("app.text_0d0cbac2ee")}</button>
-                                  <button
-                                    disabled={driveBusy}
-                                    onClick={() => askDeleteFiles([item])}
-                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full hover:bg-[#FCE8E6] text-[#B3261E] text-xs font-medium transition cursor-pointer"
-                                  >
-                                    <Trash2 className="w-3.5 h-3.5" />{tr("app.text_2f9daa8289")}</button>
-                                </>
-                              )}
+                            <td className="px-1 py-3 text-right whitespace-nowrap sm:px-4">
+                              <div className="inline-flex items-center gap-0.5 sm:gap-1">
+                                {isVideo && <button type="button" aria-label={`${tr('app.text_524540a004')} · ${item.name}`} title={`${tr('app.text_524540a004')} · ${item.name}`} onClick={() => {
+                                  setPreselectedWatchVideo({ scope: driveScope, path: item.rel_path });
+                                  navigateToTab('watch');
+                                }} className="inline-flex h-8 w-8 items-center justify-center gap-1.5 rounded-full bg-[#D3E3FD] text-xs font-medium text-[#0B57D0] transition hover:bg-[#C2D7FF] sm:mr-1 sm:h-auto sm:w-auto sm:px-3 sm:py-2"><Tv className="h-3.5 w-3.5" /><span className="hidden sm:inline">{tr('app.text_524540a004')}</span></button>}
+                                {isAudio && <button type="button" aria-label={`${tr('app.text_21f71474d4')} · ${item.name}`} title={`${tr('app.text_21f71474d4')} · ${item.name}`} onClick={() => { void handleCopyToApplio(item); }} className="inline-flex h-8 w-8 items-center justify-center gap-1.5 rounded-full bg-[#D3E3FD] text-xs font-medium text-[#0B57D0] transition hover:bg-[#C2D7FF] sm:mr-1 sm:h-auto sm:w-auto sm:px-3 sm:py-2"><Mic2 className="h-3.5 w-3.5" /><span className="hidden sm:inline">{tr('app.text_21f71474d4')}</span></button>}
+                                {!item.is_dir && <>
+                                  <a href={`/api/drive/download?scope=${encodeURIComponent(driveScope)}&path=${encodeURIComponent(item.rel_path)}`} download={item.name} aria-label={tr('app.downloadFile', { name: item.name })} title={tr('app.downloadFile', { name: item.name })}
+                                    className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[#444746] transition hover:bg-[#E9EEF6] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0B57D0] sm:h-9 sm:w-9"><Download className="h-4 w-4" /></a>
+                                  <button type="button" aria-label={tr('app.shareFile', { name: item.name })} title={tr('app.shareFile', { name: item.name })} onClick={() => { setShareModalFile(item.rel_path); setShareDays(7); }}
+                                    className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[#444746] transition hover:bg-[#E9EEF6] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0B57D0] sm:h-9 sm:w-9"><Share2 className="h-4 w-4" /></button>
+                                </>}
+                                {canWriteDrive && <DriveRowActions key={`${driveContextKey}:${item.rel_path}`} item={item} disabled={driveBusy}
+                                  onMove={() => askMoveFiles([item])} onRename={() => { setRenameTarget(item); setRenameValue(item.name); }} onDelete={() => askDeleteFiles([item])} />}
+                              </div>
                             </td>
                           </tr>
                         );
@@ -1715,8 +1683,20 @@ const PortalApp: React.FC<{ location: ReturnType<typeof readLocation> }> = ({ lo
                ================================================================ */}
             {activeTab === 'downloader' && (
               <DownloaderView
+                userEmail={user.email}
                 notify={notify}
+                onWatchVideo={(path: string) => {
+                  if (accountRef.current?.id !== user.id || accountGenerationRef.current !== sessionGeneration) return;
+                  setPreselectedWatchVideo({ scope: 'personal', path });
+                  navigateToTab('watch');
+                }}
+                onUseUVR={(path: string) => {
+                  if (accountRef.current?.id !== user.id || accountGenerationRef.current !== sessionGeneration) return;
+                  setPendingUVRAudio({ ownerEmail: user.email, path, requestId: crypto.randomUUID() });
+                  navigateToTab('applio');
+                }}
                 onOpenDriveFolder={(folder) => {
+                  if (accountRef.current?.id !== user.id || accountGenerationRef.current !== sessionGeneration) return;
                   setDriveScope('personal');
                   setCurrentPath(folder);
                   navigateToTab('drive');
@@ -1731,6 +1711,8 @@ const PortalApp: React.FC<{ location: ReturnType<typeof readLocation> }> = ({ lo
               <ApplioView
                 userEmail={user.email}
                 notify={notify}
+                pendingAudio={pendingUVRAudio?.ownerEmail === user.email ? pendingUVRAudio : null}
+                onAudioHandled={(requestId: string) => setPendingUVRAudio((current) => current?.requestId === requestId ? null : current)}
                 onQuickUpload={async (file, targetDir) => {
                   if (!(await startOrResumeUploadTask(file, 'personal', targetDir))) throw new Error(msg("app.text_26dabf6b13"));
                 }}
@@ -1979,44 +1961,27 @@ const PortalApp: React.FC<{ location: ReturnType<typeof readLocation> }> = ({ lo
                   </div>
                 </div>
 
-                {/* 服务状态与开关 */}
-                <div className="bg-white rounded-3xl border border-[#E1E3E1] p-6 space-y-4">
-                  <div>
-                    <h2 className="text-base font-medium text-[#1F1F1F]">{tr("app.text_e8a4f7c09d")}</h2>
-                    <p className="text-xs text-[#444746] mt-1">
-                      {user.role === 'admin' ? tr("app.text_27002af2c6") : tr("app.text_684f7280ec")}
-                    </p>
+                <div className="rounded-3xl border border-[#E1E3E1] bg-white px-5 py-4">
+                  <div className="mb-2 flex items-center justify-between gap-3">
+                    <h2 className="text-base font-medium text-[#1F1F1F]">{tr('app.text_e8a4f7c09d')}</h2>
+                    {user.role === 'admin' && <button type="button" onClick={() => navigateToTab('services')} className="inline-flex items-center gap-1 rounded-full px-3 py-2 text-xs font-medium text-[#0B57D0] hover:bg-[#F0F4F9]">{tr('app.manageServices')}<ChevronRight className="h-4 w-4" /></button>}
                   </div>
-                  <div className="space-y-3">
+                  <div className="divide-y divide-[#E1E3E1]">
                     {monitor.services.map((service) => {
                       const runtime = serviceRuntime(service);
-                      return (
-                        <div key={service.service_id} data-service-id={service.service_id} className="rounded-2xl border border-[#E1E3E1] bg-[#F8FAFD] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                          <div className="min-w-0 space-y-1.5">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className="font-medium text-sm text-[#1F1F1F]">{serviceText(service.service_id, service.display_name)}</span>
-                              <span className="text-[10px] text-[#747775]">{runtime === 'container' ? tr("app.text_6d23f04b26") : runtime === 'native' ? tr("app.text_e3cc3d398e") : tr("app.text_659826b6e3")}</span>
-                            </div>
-                            <p className="text-xs text-[#444746] leading-relaxed">{serviceText(service.service_id, service.description, true)}</p>
-                            {runtime === 'container' ? (
-                              <div className="text-[11px] text-[#747775] flex flex-wrap items-center gap-x-3 gap-y-1">
-                                <span>{displayMessage(apiMessage(service.container, 'status'))}</span>
-                                {service.container.running && <><span>CPU {service.container.cpu_pct}</span><span>{tr("app.text_7d8f8c37ec")}{' '}{service.container.mem_usage}</span></>}
-                              </div>
-                            ) : runtime === 'native' && <p className={`text-[11px] ${service.container.running ? 'text-[#747775]' : 'text-[#B3261E]'}`}>{service.container.running ? tr("app.text_7e8b4e9726") : tr("app.text_5def3fcd60")}</p>}
-                            {service.occupied_by_email && <p className="text-xs text-[#0B57D0] break-all">{tr("app.text_b4c445e694")}{service.occupied_by_email}</p>}
-                            {serviceErrors[service.service_id] && <p role="alert" className="text-xs text-[#B3261E]">{displayMessage(serviceErrors[service.service_id])}</p>}
-                          </div>
-                          <div className="flex flex-wrap items-center gap-2 shrink-0">
-                            {service.service_id === 'applio' && <button type="button" onClick={() => navigateToTab('applio')} className="px-3 py-2 rounded-full text-xs font-medium text-[#0B57D0] hover:bg-[#D3E3FD] inline-flex items-center gap-1.5"><Mic2 className="w-3.5 h-3.5" />{tr("app.text_e6be596fb1")}</button>}
-                            {renderServiceControls(service)}
-                          </div>
+                      return <div key={service.service_id} data-service-id={service.service_id} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-2 py-3 sm:grid-cols-[minmax(8rem,1fr)_minmax(0,1fr)_auto]">
+                        <span className="min-w-0 text-sm font-medium text-[#1F1F1F]">{serviceText(service.service_id, service.display_name)}</span>
+                        <div className="col-span-2 flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[#747775] sm:col-span-1 sm:col-start-2 sm:row-start-1">
+                          {runtime === 'container' && (service.container.running ? <><span className="font-mono-google">CPU {service.container.cpu_pct}</span><span className="font-mono-google">{service.container.mem_usage}</span></> : <span>{displayMessage(apiMessage(service.container, 'status'))}</span>)}
+                          {runtime === 'native' && <span className={service.container.running ? '' : 'text-[#B3261E]'}>{service.container.running ? tr('app.text_7e8b4e9726') : tr('app.text_5def3fcd60')}</span>}
+                          {service.occupied_by_email && <span className="min-w-0 break-all text-[#0B57D0]">{service.occupied_by_email}</span>}
                         </div>
-                      );
+                        <div className="col-start-2 row-start-1 justify-self-end sm:col-start-3">{renderServiceControls(service)}</div>
+                        {serviceErrors[service.service_id] && <p role="alert" className="col-span-2 break-words text-xs text-[#B3261E] sm:col-span-3">{displayMessage(serviceErrors[service.service_id])}</p>}
+                      </div>;
                     })}
                   </div>
                 </div>
-
                 {/* 最近活动 */}
                 <div className="bg-white rounded-3xl border border-[#E1E3E1] p-6 space-y-4">
                   <h2 className="text-base font-medium text-[#1F1F1F]">{tr("app.text_0f9adab2ad")}</h2>
