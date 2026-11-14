@@ -9838,8 +9838,6 @@ tools:
   command-palette:
     store:
       texts:
-        pages: Pages
-        learn-more-about-it-tools: Learn more about IT-Tools.
         actions-0: Actions
         report-a-bug-or-an-issue-to-help-improve-it-tools: Report a bug or an issue to help improve it-tools.
         report-a-bug-or-an-issue: Report a bug or an issue

@@ -30,12 +30,25 @@ textarea {
   border-bottom: 1px solid #e1e5eb;
 }
 .catalog-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
   font-size: 18px;
   color: #1f1f1f;
   text-decoration: none;
   font-weight: 600;
   white-space: nowrap;
   margin-right: 8px;
+}
+.catalog-link svg {
+  width: 20px;
+  height: 20px;
+  flex: none;
+}
+.catalog-link:focus-visible {
+  outline: 2px solid #0b57d0;
+  outline-offset: 4px;
+  border-radius: 4px;
 }
 .tool-picker input {
   min-width: 160px;
@@ -67,12 +80,6 @@ textarea {
 .tool-picker button[aria-pressed='true'] {
   color: white;
   background: #0b57d0;
-}
-.about-link {
-  color: #5f6368;
-  text-decoration: none;
-  font-size: 13px;
-  margin-left: auto;
 }
 .tool-catalog section {
   margin-top: 26px;
@@ -160,12 +167,6 @@ body .n-base-selection {
 body .n-form-item-label,
 body .n-form-item-label__text {
   color: #444746;
-}
-.tool-about {
-  padding-top: 24px;
-}
-.tool-about a {
-  color: #0b57d0;
 }
 .empty-state {
   color: #5f6368;

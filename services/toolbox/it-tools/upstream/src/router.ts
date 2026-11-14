@@ -46,8 +46,7 @@ const router = createRouter({
     },
     {
       path: '/about',
-      name: 'about',
-      component: () => import('./pages/About.vue'),
+      redirect: { name: 'home' },
     },
     ...toolsRoutes,
     ...toolsRedirectRoutes,

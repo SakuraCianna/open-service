@@ -77,7 +77,7 @@ GPU 工作流修改后再运行对应实际验收：确认 CUDA、输出时长/�
 ## 工具箱实际引擎
 
 - ConvertX：`services/toolbox/convertx/tests/` 验证真实引擎、归属、并发/取消、点号用户目录、ZIP/文档引用和进程边界；Dockerfile 的 `test` 阶段提供测试环境。`libreoffice-readonly.ts` 另要求 UID 1000、只读根、新的空 `/workspace` 以及只读合成 DOCX/DOC fixture，不使用用户文档。
-- IT-Tools：Dockerfile 检查构建；保留上游定向单元测试以及组件级 `tests/browser-smoke.mjs`、`json-layout.mjs`。后者仍有 JSON 手机布局独立覆盖，不作为一次性截图脚本删除。具体编译目录和隐私契约见服务 README。
+- IT-Tools：Dockerfile 检查构建；保留上游定向单元测试以及组件级 `tests/browser-smoke.mjs`、`json-layout.mjs`。浏览器回归包含工具页返回列表、历史前进/后退、旧关于地址重定向和中英窄屏；后者仍有 JSON 手机布局独立覆盖，不作为一次性截图脚本删除。具体编译目录和隐私契约见服务 README。
 - `tools/test_toolbox_integration.py`、`test_toolbox_browser.mjs` 与 `gateway/web/tests/i18n-live.mjs` 提供实际候选 Core/Drive/工具子应用联合验收。需要独立候选栈、合成账号、适用的文档 fixture，按各脚本显式隔离开关运行。
 - `tools/test_toolbox_i18n.mjs` 使用真实 worker 和转换引擎，但父页面及保存接口是契约模拟；不证明实际 Core/Drive 保存或配额。不能用它或门户 mock 用例替代真实保存哈希检查。
 

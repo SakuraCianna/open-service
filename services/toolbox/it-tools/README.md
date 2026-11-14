@@ -1,5 +1,7 @@
 # IT-Tools 门户适配
 
+工具页顶栏提供“返回工具列表”，在当前 iframe 内回到目录；首页标题也可返回首页。关于页面、入口、命令面板条目和专用文案已移除，旧 `/toolbox/data/about` 深链重定向到目录，不保留独立页面。
+
 基于 [sharevb/it-tools](https://github.com/sharevb/it-tools)，初始提交 `b5eace85dbdb247f832b2aa9967b9d570a84d1ce`。保留完整 `upstream/`、[GPL-3.0 许可证](upstream/LICENSE)、Node 24、pnpm 12.6.0 和上游锁文件，算法与工具界面沿用 Vue 实现。Dockerfile 复制本地源码构建，不再从远程覆盖应用代码。
 
 ## 入口与静态服务

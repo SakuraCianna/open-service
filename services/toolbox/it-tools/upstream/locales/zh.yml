@@ -9483,8 +9483,6 @@ tools:
   command-palette:
     store:
       texts:
-        pages: 页面
-        learn-more-about-it-tools: 了解更多关于 IT-Tools 的信息。
         actions-0: 操作
         report-a-bug-or-an-issue-to-help-improve-it-tools: 报告错误或问题，帮助改进 IT-Tools。
         report-a-bug-or-an-issue: 报告错误或问题
