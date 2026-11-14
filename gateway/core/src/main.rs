@@ -154,7 +154,7 @@ fn verify_password(raw: &str, hash_str: &str) -> bool {
     }
 }
 
-/// 确保用户的物理隔离网盘目录及 Applio 联动目录已创建
+/// 创建个人网盘与 Applio 工作区目录。
 async fn ensure_user_storage_dirs(storage_root: &Path, storage_dir: &str) -> Result<(), Response> {
     if storage_dir.is_empty()
         || matches!(storage_dir, "." | "..")
@@ -357,9 +357,7 @@ impl AppState {
     }
 }
 
-// ============================================================================
-// 认证、6位验证码修改密码与找回密码接口
-// ============================================================================
+// 登录、验证码与密码管理
 
 #[derive(Deserialize)]
 struct LoginRequest {
@@ -460,7 +458,7 @@ async fn auth_me(
     Ok(Json(initial_password::user_view(&user, must_change_password)))
 }
 
-/// Caddy `forward_auth` 统一验票接口
+/// 供兼容 `forward_auth` 的代理检查会话。
 async fn auth_verify_forward(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -495,7 +493,7 @@ async fn auth_verify_forward(
                         ));
                     }
                 }
-                // 更新最后活跃时间，防止 30 分钟自动休眠误杀
+                // 访问时续期，避免正在使用的工坊被按闲置回收。
                 let now = now_unix();
                 let _ = sqlx::query(
                     "UPDATE managed_services SET last_active_at = ? WHERE service_id = 'applio'",
@@ -690,9 +688,7 @@ async fn auth_reset_password_with_code(
     }))))
 }
 
-// ============================================================================
-// 管理员专属：输入好友邮箱自动生成 6 位密码并发信、配额管理
-// ============================================================================
+// 好友邀请与配额管理
 
 #[derive(Serialize)]
 struct AdminUserItem {
@@ -880,9 +876,7 @@ async fn admin_delete_user(
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
-// ============================================================================
-// 子服务管理、单人 GPU 沙盒锁（先到先得 + 30分钟自动休眠）与管理员一键按钮控制
-// ============================================================================
+// 服务状态与独占控制
 
 #[derive(Serialize, Clone, Debug)]
 pub struct ServiceStatusView {
@@ -1124,7 +1118,7 @@ async fn acquire_service(
     }))))
 }
 
-/// 好友主动释放独占子服务并停止容器释放 8GB 显存
+/// 释放独占服务并停止对应容器。
 async fn release_service(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -1278,9 +1272,7 @@ async fn admin_control_service(
     }))))
 }
 
-// ============================================================================
-// 实时监控快照与 WebSocket 推送（GPU / CPU / 32G内存 / 700G磁盘 / 子服务 / 在线任务）
-// ============================================================================
+// 系统监控快照与 WebSocket 推送
 
 #[derive(Deserialize)]
 struct InternalActivityReport {
@@ -1370,9 +1362,7 @@ async fn monitor_ws_handler(
     })))
 }
 
-// ============================================================================
-// 内置网盘子服务透明网关转发（自动验票并注入 X-Auth-* 头部）
-// ============================================================================
+// 网盘鉴权代理
 
 async fn proxy_to_drive(
     State(state): State<Arc<AppState>>,
@@ -1749,9 +1739,7 @@ async fn proxy_to_applio_gradio(
     }
 }
 
-// ============================================================================
-// 数据库初始化与管理员自动种子创建
-// ============================================================================
+// 数据库与初始管理员
 
 async fn init_core_db(pool: &SqlitePool, storage_root: &Path) -> Result<(), sqlx::Error> {
     sqlx::query("PRAGMA journal_mode = WAL;")
@@ -2064,7 +2052,7 @@ async fn main() {
             .unwrap_or_else(|_| "http://open-service-it-tools:8080".into()),
     });
 
-    // 后台守护任务：每 30 秒检查一次单人独占 GPU 子服务（如 Applio），若闲置满 30 分钟自动关闭容器释放 8GB 显存
+    // 按配置的闲置时限回收独占服务，停止前重验占用者和活动任务。
     let watcher_state = state.clone();
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(30));
@@ -2159,7 +2147,7 @@ async fn main() {
             "/api/admin/users/:id",
             patch(admin_update_user).delete(admin_delete_user),
         )
-        // 子服务列表、单人 GPU 沙盒锁与管理员一键按钮控制
+        // 服务状态与独占控制
         .route("/api/services", get(list_services))
         .route("/api/services/:id/acquire", post(acquire_service))
         .route("/api/services/:id/release", post(release_service))
@@ -2171,7 +2159,7 @@ async fn main() {
         .route("/internal/activity", post(internal_report_activity))
         .route("/api/monitor/snapshot", get(monitor_snapshot_handler))
         .route("/api/monitor/ws", get(monitor_ws_handler))
-        // 一起看放映室 (6位房间号 + 分享链接 + WebSocket 同步 + 切集)
+        // 放映室、邀请与播放同步
         .route(
             "/api/watch/rooms",
             get(features::list_watch_rooms).post(features::create_watch_room),

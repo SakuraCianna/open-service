@@ -1,8 +1,7 @@
 /**
- * 纯正 Web Crypto / 纯 TS 流式 SHA-256 计算与分片断点续传引擎
+ * 分片上传使用的增量 SHA-256，不依赖安全上下文中的 Web Crypto。
  */
 
-// 轻量纯 TS 流式 SHA-256 实现，支持任意 GB 级大文件按分片增量计算，且兼容非 HTTPS 局域网调试环境
 const K = new Uint32Array([
   0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
   0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
@@ -127,7 +126,7 @@ export async function computeFileSha256(
 ): Promise<string> {
   signal?.throwIfAborted();
   const hasher = new StreamingSha256();
-  const sliceSize = 4 * 1024 * 1024; // 每次只读 4MB 切片，浏览器内存零压力
+  const sliceSize = 4 * 1024 * 1024; // 每次读取 4 MiB，避免加载完整文件。
   let offset = 0;
 
   while (offset < file.size) {

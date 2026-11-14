@@ -37,7 +37,7 @@ use tokio_util::io::ReaderStream;
 use tower_http::cors::CorsLayer;
 use tracing::{error, info};
 
-const STREAM_BUF_SIZE: usize = 64 * 1024; // 64KB 固定流式缓冲区，彻底防止大文件 OOM
+const STREAM_BUF_SIZE: usize = 64 * 1024; // 使用固定缓冲区，避免将完整文件读入内存。
 const DISPLAY_USAGE_TTL: Duration = Duration::from_secs(2);
 
 #[derive(Clone)]
@@ -614,7 +614,7 @@ async fn compute_dir_size(root: &Path) -> u64 {
     total
 }
 
-/// 流式计算文件的 SHA-256（固定 64KB 缓冲区，零内存膨胀）
+/// 使用 64 KiB 缓冲区计算文件 SHA-256。
 async fn compute_file_sha256(path: &Path) -> Result<String, std::io::Error> {
     let mut file = File::open(path).await?;
     let mut hasher = Sha256::new();
@@ -809,9 +809,7 @@ async fn delete_item(
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
-// ============================================================================
-// 分片断点续传 + SHA-256 完整性校验
-// ============================================================================
+// 分片续传与完整性校验
 
 #[derive(Deserialize)]
 struct UploadInitRequest {
@@ -1253,9 +1251,7 @@ async fn upload_complete(
     })))
 }
 
-// ============================================================================
-// HTTP Range (206 Partial Content) 断点续传流式下载
-// ============================================================================
+// HTTP Range 下载
 
 fn guess_mime_type(filename: &str) -> &'static str {
     let lower = filename.to_ascii_lowercase();
@@ -2005,9 +2001,7 @@ async fn commit_staged_file(
     ))
 }
 
-// ============================================================================
-// 免登录公开分享链接（最长 7 天过期）
-// ============================================================================
+// 公开分享与过期检查
 
 #[derive(Deserialize)]
 struct CreateShareRequest {

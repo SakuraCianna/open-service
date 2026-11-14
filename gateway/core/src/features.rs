@@ -30,9 +30,7 @@ mod download_jobs;
 mod watch_subtitles;
 pub use watch_subtitles::{list_watch_subtitles, select_watch_subtitle, stream_watch_subtitle};
 
-// ============================================================================
-// 1. 一起看放映室 (6位房间号 + 分享链接 + WebSocket 同步 + 房间内切集)
-// ============================================================================
+// 放映室与播放同步
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
 pub struct ChatMessage {
@@ -720,9 +718,7 @@ pub async fn watch_room_ws(
     }).into_response())
 }
 
-// ============================================================================
-// 2. 媒体下载 (yt-dlp / FFmpeg / 直链下载到个人网盘)
-// ============================================================================
+// 媒体下载与任务管理
 
 #[derive(Clone, Serialize, Debug)]
 pub struct DownloadExtractTask {
@@ -1320,9 +1316,7 @@ pub async fn create_extract_task(
     Ok(Json(task.localized()))
 }
 
-// ============================================================================
-// 3. 工具箱：FFmpeg 音频混音 / 干音裁剪 / 格式转换 / 响度标准化
-// ============================================================================
+// 工具箱音频处理
 
 #[derive(Deserialize)]
 pub struct MediaToolboxRequest {
@@ -2064,9 +2058,7 @@ mod feature_tests {
     }
 }
 
-// ============================================================================
-// 4. 原生 Applio 的工作区目录、运行状态与模型共享
-// ============================================================================
+// Applio 工作区与模型共享
 
 #[derive(Serialize, Clone, Debug)]
 pub struct ApplioWorkspaceSnapshot {

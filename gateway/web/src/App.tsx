@@ -464,9 +464,7 @@ const PortalApp: React.FC<{ location: ReturnType<typeof readLocation> }> = ({ lo
     }
   }, [user, activeTab]);
 
-  // ==========================================================================
-  // 分片上传与 SHA-256 校验
-  // ==========================================================================
+  // 分片上传与校验
   const startOrResumeUploadTask = async (
     file: File,
     scope: 'personal' | 'public',
@@ -1296,13 +1294,11 @@ const PortalApp: React.FC<{ location: ReturnType<typeof readLocation> }> = ({ lo
           )}
         </aside>
 
-        {/* 右侧独立滚动主内容区 */}
+        {/* 工具箱在面板内滚动，其他页面使用主内容区。 */}
         <main className={`min-w-0 flex-1 h-full p-4 md:p-6 ${activeTab === 'toolbox' ? 'overflow-hidden' : 'overflow-y-auto'}`}>
           <LazyPanel key={activeTab}>
           <div className={activeTab === 'applio' ? 'w-full' : activeTab === 'toolbox' ? 'h-full min-h-0 max-w-[1360px] mx-auto' : 'max-w-[1360px] mx-auto'}>
-            {/* ================================================================
-                TAB: 我的网盘
-               ================================================================ */}
+            {/* 网盘 */}
             {activeTab === 'drive' && (
               <div
                 onDragOver={(e) => {
@@ -1670,9 +1666,7 @@ const PortalApp: React.FC<{ location: ReturnType<typeof readLocation> }> = ({ lo
               </div>
             )}
 
-            {/* ================================================================
-                TAB: 一起看放映室
-               ================================================================ */}
+            {/* 放映室 */}
             {activeTab === 'watch' && (
               <WatchPartyView
                 user={user}
@@ -1682,9 +1676,7 @@ const PortalApp: React.FC<{ location: ReturnType<typeof readLocation> }> = ({ lo
               />
             )}
 
-            {/* ================================================================
-                TAB: 媒体下载
-               ================================================================ */}
+            {/* 媒体下载 */}
             {activeTab === 'downloader' && (
               <DownloaderView
                 userEmail={user.email}
@@ -1708,9 +1700,7 @@ const PortalApp: React.FC<{ location: ReturnType<typeof readLocation> }> = ({ lo
               />
             )}
 
-            {/* ================================================================
-                TAB: 原生 Applio 应用
-               ================================================================ */}
+            {/* Applio */}
             {activeTab === 'applio' && (
               <ApplioView
                 userEmail={user.email}
@@ -1725,18 +1715,14 @@ const PortalApp: React.FC<{ location: ReturnType<typeof readLocation> }> = ({ lo
               />
             )}
 
-            {/* ================================================================
-                TAB: 工具箱
-               ================================================================ */}
+            {/* 工具箱 */}
             {activeTab === 'toolbox' && <ToolboxView notify={notify} onUploadAudio={async (file: File) => {
               const result = await startOrResumeUploadTask(file, 'personal', 'applio/audios');
               if (!result) throw new Error(msg("app.text_26dabf6b13"));
               return result;
             }} />}
 
-            {/* ================================================================
-                TAB: 服务列表与显卡独占锁
-               ================================================================ */}
+            {/* 服务管理 */}
             {activeTab === 'services' && user.role === 'admin' && (
               <div data-testid="service-management" className="bg-white rounded-3xl border border-[#E1E3E1] p-6 space-y-5">
                 <div>
@@ -1822,9 +1808,7 @@ const PortalApp: React.FC<{ location: ReturnType<typeof readLocation> }> = ({ lo
               </div>
             )}
 
-            {/* ================================================================
-                TAB: 系统监控与服务开关
-               ================================================================ */}
+            {/* 系统监控 */}
             {activeTab === 'monitor' && monitor && (
               <div className="space-y-5">
                 <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
@@ -2019,9 +2003,7 @@ const PortalApp: React.FC<{ location: ReturnType<typeof readLocation> }> = ({ lo
               </div>
             )}
 
-            {/* ================================================================
-                TAB: 账号管理
-               ================================================================ */}
+            {/* 账号管理 */}
             {activeTab === 'users' && user.role === 'admin' && (
               <div className="space-y-5">
                 <div className="bg-white rounded-3xl border border-[#E1E3E1] p-6 space-y-4">
