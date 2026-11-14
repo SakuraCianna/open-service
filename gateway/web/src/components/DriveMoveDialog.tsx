@@ -51,6 +51,7 @@ export function DriveMoveDialog({ items, scope, accountKey, initialPath, busy, e
     return () => controller.abort();
   }, [scope, accountKey, path, retry]);
   const ready = listing?.scope === scope && listing.current_path === path;
+  const alreadyHere = items.every(item => item.rel_path.split('/').slice(0, -1).join('/') === path);
   const folders = ready ? listing.items.filter((item) => item.is_dir && !blocked(item.rel_path)) : [];
   return <DialogFrame title={tr('common.moveTitle', { count: items.length })} busy={busy} onClose={onClose} testId="drive-move-picker">
     <div className="mt-5 flex min-w-0 items-center gap-2 text-sm">
@@ -69,7 +70,7 @@ export function DriveMoveDialog({ items, scope, accountKey, initialPath, busy, e
     {error && <p role="alert" className="mt-4 rounded-xl bg-[#FCE8E6] p-3 text-sm text-[#B3261E]">{displayMessage(error)}</p>}
     <div className="mt-6 flex justify-end gap-2">
       <button type="button" disabled={busy} onClick={onClose} className="rounded-full px-5 py-2.5 text-sm text-[#444746] hover:bg-[#F0F4F9] disabled:opacity-50">{tr('app.text_3fd47edce4')}</button>
-      <button type="button" disabled={busy || !ready || blocked(path) || path === initialPath} onClick={() => onMove(path)} className="rounded-full bg-[#0B57D0] px-5 py-2.5 text-sm font-medium text-white disabled:opacity-50">{busy ? tr('common.moving') : tr('common.moveHere')}</button>
+      <button type="button" disabled={busy || !ready || blocked(path) || alreadyHere} onClick={() => onMove(path)} className="rounded-full bg-[#0B57D0] px-5 py-2.5 text-sm font-medium text-white disabled:opacity-50">{busy ? tr('common.moving') : tr('common.moveHere')}</button>
     </div>
   </DialogFrame>;
 }

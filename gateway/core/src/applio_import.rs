@@ -51,7 +51,7 @@ fn error(status: StatusCode, code: &str, name: &str) -> Response {
 
 fn valid_relative(path: &str) -> bool {
     !path.is_empty() && !path.contains(['\\', ':', '\0']) && !path.chars().any(char::is_control)
-        && path.split('/').all(|part| !part.is_empty() && part != "." && part != "..")
+        && path.split('/').all(|part| !part.is_empty() && part != "." && part != ".." && !part.eq_ignore_ascii_case(".trash"))
 }
 
 #[derive(Debug)]
@@ -340,7 +340,7 @@ mod tests {
         assert_eq!(invalid.status(), StatusCode::UNPROCESSABLE_ENTITY);
         let mixed = import(State(state.clone()), headers.clone(), Json(ImportRequest {kind:ImportKind::Dataset,path:"applio".into()})).await.unwrap_err();
         assert_eq!(mixed.status(), StatusCode::UNPROCESSABLE_ENTITY);
-        for path in ["../outside.wav", "/etc/passwd", "C:/outside.wav", "applio\\models\\x.pth", "applio//audios", "users/../other"] {
+        for path in ["../outside.wav", "/etc/passwd", "C:/outside.wav", "applio\\models\\x.pth", "applio//audios", "users/../other", ".trash/record/payload.wav", "folder/.TrAsH/record"] {
             assert_eq!(import(State(state.clone()), headers.clone(), Json(ImportRequest {kind:ImportKind::Audio,path:path.into()})).await.unwrap_err().status(), StatusCode::BAD_REQUEST);
         }
         assert_eq!(import(State(state.clone()), HeaderMap::new(), Json(ImportRequest {kind:ImportKind::Dataset,path:"applio/datasets".into()})).await.unwrap_err().status(), StatusCode::UNAUTHORIZED);

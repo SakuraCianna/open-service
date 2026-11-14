@@ -1,6 +1,8 @@
 #[path = "../../../shared/i18n.rs"]
 mod i18n;
 mod import_directory;
+mod search_archive;
+mod trash;
 
 use axum::{
     body::Body,
@@ -170,6 +172,9 @@ fn sanitize_email_to_dir(email: &str) -> String {
 }
 
 fn validate_filename(name: &str) -> Result<(), Response> {
+    if name.eq_ignore_ascii_case(".trash") {
+        return Err(i18n::error_code(StatusCode::FORBIDDEN, "drive.trash_protected", serde_json::json!({})));
+    }
     let stem = name.split('.').next().unwrap_or("").to_ascii_uppercase();
     let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
         || (stem.len() == 4
@@ -774,39 +779,8 @@ async fn delete_item(
         .root_locks
         .lock(&scope_lock_key(&user.storage_dir, &q.scope))
         .await;
-    let base_root = state.resolve_scope_root(&user, &q.scope, true).await?;
     let rel = sanitize_rel_path(&q.path)?;
-    if rel.as_os_str().is_empty() {
-        return Err(err_resp(StatusCode::BAD_REQUEST, "不可删除根目录"));
-    }
-    let full = checked_path(&base_root, &rel).await?;
-    if !full.exists() {
-        return Err(err_resp(StatusCode::NOT_FOUND, "目标文件或文件夹不存在"));
-    }
-    // Revoke first so recreating a path can never revive an old public link.
-    state
-        .revoke_path_shares(&user, &q.scope, &rel.to_string_lossy().replace('\\', "/"))
-        .await?;
-    let meta = fs::metadata(&full)
-        .await
-        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    state.invalidate_display_usage(&user, &q.scope).await;
-    if meta.is_dir() {
-        fs::remove_dir_all(&full).await.map_err(|e| {
-            err_resp(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("删除目录失败: {e}"),
-            )
-        })?;
-    } else {
-        fs::remove_file(&full).await.map_err(|e| {
-            err_resp(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("删除文件失败: {e}"),
-            )
-        })?;
-    }
-    Ok(Json(serde_json::json!({ "ok": true })))
+    trash::put(&state, &user, &q.scope, &rel).await
 }
 
 // 分片续传与完整性校验
@@ -2421,6 +2395,11 @@ fn drive_router(state: Arc<DriveState>) -> Router {
             get(|| async { Json(serde_json::json!({"status": "ok", "service": "drive"})) }),
         )
         .route("/api/drive/files", get(list_files))
+        .route("/api/drive/search", get(search_archive::search))
+        .route("/api/drive/archive", get(search_archive::archive))
+        .route("/api/drive/trash", get(trash::list).delete(trash::empty))
+        .route("/api/drive/trash/:id", delete(trash::purge))
+        .route("/api/drive/trash/:id/restore", post(trash::restore))
         .route("/api/drive/mkdir", post(create_folder))
         .route("/api/drive/rename", post(rename_item))
         .route("/api/drive/move", post(move_items))
@@ -2571,7 +2550,7 @@ async fn main() {
         display_usage_cache: Arc::new(DisplayUsageCache::default()),
     });
 
-    // 后台定时清理过期未完成的分片与过期分享记录
+    // 过期分片、分享与回收站各自清理，某一类失败不阻断其他类别。
     let clean_state = state.clone();
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(1800));
@@ -2579,6 +2558,9 @@ async fn main() {
             interval.tick().await;
             if let Err(e) = cleanup_expired(&clean_state).await {
                 error!("drive cleanup failed: {e}");
+            }
+            if trash::cleanup_expired(&clean_state).await.is_err() {
+                error!("drive trash cleanup failed");
             }
         }
     });
@@ -2947,8 +2929,13 @@ mod tests {
         .await;
         assert_eq!(listing(&env, uri, auth_headers()).await["used_bytes"], 3);
         assert_eq!(display_scans(&env), 2);
-        assert_eq!(listing(&env, uri, bob).await["used_bytes"], 0);
+        let retained = listing(&env, uri, bob.clone()).await;
+        assert_eq!(retained["used_bytes"], compute_dir_size(&bob_root).await);
+        assert!(retained["used_bytes"].as_u64().unwrap() >= 7);
         assert_eq!(display_scans(&env), 3);
+        json(call(&env.state, "DELETE", "/api/drive/trash?scope=personal", bob.clone(), Vec::new()).await, StatusCode::OK).await;
+        assert_eq!(listing(&env, uri, bob).await["used_bytes"], 0);
+        assert_eq!(display_scans(&env), 4);
     }
 
     #[tokio::test]
@@ -3045,6 +3032,12 @@ mod tests {
             StatusCode::OK,
         )
         .await;
+        let retained = listing(&env, uri, auth_headers()).await;
+        assert_eq!(retained["used_bytes"], compute_dir_size(&env.personal()).await);
+        assert!(retained["used_bytes"].as_u64().unwrap() >= 15);
+        expected_scans += 1;
+        assert_eq!(display_scans(&env), expected_scans);
+        json(api(&env, "DELETE", "/api/drive/trash?scope=personal", serde_json::Value::Null).await, StatusCode::OK).await;
         assert_eq!(listing(&env, uri, auth_headers()).await["used_bytes"], 12);
         expected_scans += 1;
         assert_eq!(display_scans(&env), expected_scans);

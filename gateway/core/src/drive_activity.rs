@@ -23,7 +23,11 @@ fn activity(method: &Method, uri: &Uri) -> Option<&'static str> {
         ("POST", ["", "api", "drive", "mkdir"]) => Some("创建了网盘文件夹"),
         ("POST", ["", "api", "drive", "rename"]) => Some("重命名了网盘文件"),
         ("POST", ["", "api", "drive", "copy"]) => Some("复制文件到个人网盘"),
-        ("DELETE", ["", "api", "drive", "item"]) => Some("删除了网盘文件"),
+        ("DELETE", ["", "api", "drive", "item"]) if !is_import_cleanup(uri) => Some("已将网盘文件移入回收站"),
+        ("POST", ["", "api", "drive", "trash", id, "restore"]) if !id.is_empty() => Some("恢复了回收站文件"),
+        ("DELETE", ["", "api", "drive", "trash", id]) if !id.is_empty() => Some("永久删除了回收站文件"),
+        ("DELETE", ["", "api", "drive", "trash"]) => Some("清空了回收站"),
+        ("GET", ["", "api", "drive", "archive"]) => Some("开始打包下载网盘文件"),
         ("POST", ["", "api", "drive", "upload", "init"]) => Some("准备上传网盘文件"),
         ("PUT", ["", "api", "drive", "upload", "chunk", upload_id, index])
             if !upload_id.is_empty() && !index.is_empty() =>
@@ -52,6 +56,12 @@ fn is_inline(uri: &Uri) -> bool {
     url.set_query(uri.query());
     url.query_pairs()
         .any(|(key, value)| key == "inline" && value.parse::<u8>() == Ok(1))
+}
+
+fn is_import_cleanup(uri: &Uri) -> bool {
+    let mut url = reqwest::Url::parse("http://drive.invalid/").expect("fixed URL is valid");
+    url.set_query(uri.query());
+    url.query_pairs().any(|(key, value)| key == "path" && value.starts_with(".applio-imports/"))
 }
 
 #[cfg(test)]
@@ -235,8 +245,12 @@ mod tests {
             (
                 "DELETE",
                 "/api/drive/item?path=private.txt",
-                "删除了网盘文件",
+                "已将网盘文件移入回收站",
             ),
+            ("POST", "/api/drive/trash/item/restore", "恢复了回收站文件"),
+            ("DELETE", "/api/drive/trash/item", "永久删除了回收站文件"),
+            ("DELETE", "/api/drive/trash", "清空了回收站"),
+            ("GET", "/api/drive/archive?paths=%5B%22file.txt%22%5D", "开始打包下载网盘文件"),
             ("POST", "/api/drive/upload/init", "准备上传网盘文件"),
             (
                 "PUT",
@@ -398,6 +412,8 @@ mod tests {
             "/api/drive/files",
             "/api/drive/health",
             "/api/drive/shares",
+            "/api/drive/search?q=audio",
+            "/api/drive/trash",
             "/api/drive/download?path=audio.wav&inline=1",
             "/api/drive/download?path=audio.wav&%69nline=%31",
             "/api/drive/download?path=audio.wav&inline=01",
@@ -420,6 +436,10 @@ mod tests {
                 "existing task"
             );
         }
+        let cleanup = fixture.client.delete(format!("{}/api/drive/item?path=.applio-imports%2Ff97d9833-0560-4161-9c21-80aeab0b040e", fixture.base))
+            .headers(fixture.headers.clone()).send().await.unwrap();
+        assert_eq!(cleanup.status(), StatusCode::OK);
+        assert_eq!(fixture.state.active_tasks.get(&fixture.user.email).unwrap().task, "existing task");
         fixture.mock.status.store(206, Ordering::SeqCst);
         let response = fixture
             .client

@@ -86,6 +86,24 @@ export interface ListFilesResponse {
   items: FileItem[];
 }
 
+export type DriveSearchKind = 'all' | 'audio' | 'video' | 'image' | 'model' | 'document' | 'folder';
+export interface DriveSearchResponse {
+  scope: 'personal' | 'public';
+  query: string;
+  items: FileItem[];
+  truncated: boolean;
+  scanned_entries: number;
+}
+export interface DriveTrashItem {
+  id: string;
+  name: string;
+  original_path: string;
+  is_dir: boolean;
+  size: number;
+  deleted_at: number;
+  expires_at: number;
+}
+
 export interface DriveOperationResult {
   path: string;
   ok: boolean;
