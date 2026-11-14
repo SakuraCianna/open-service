@@ -18,7 +18,8 @@ use sqlx::{
     Row, SqlitePool,
 };
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
+    ffi::OsString,
     io::SeekFrom,
     net::SocketAddr,
     path::{Component, Path, PathBuf},
@@ -581,7 +582,7 @@ impl DriveState {
         scope: &str,
         rel: &str,
     ) -> Result<(), Response> {
-        sqlx::query("DELETE FROM share_links WHERE scope = ? AND (? = 'public' OR storage_dir = ?) AND (file_rel_path = ? OR substr(file_rel_path, 1, length(?) + 1) = ? || '/')")
+        sqlx::query("DELETE FROM share_links WHERE scope = ? AND (? = 'public' OR storage_dir = ?) AND (file_rel_path = ? COLLATE NOCASE OR substr(file_rel_path, 1, length(?) + 1) = (? || '/') COLLATE NOCASE)")
             .bind(scope).bind(scope).bind(&user.storage_dir).bind(rel).bind(rel).bind(rel)
             .execute(&self.db).await
             .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
@@ -1515,6 +1516,356 @@ struct CopyItemRequest {
     target_dir: String,
 }
 
+#[derive(Deserialize)]
+struct MoveItemsRequest {
+    #[serde(default = "default_scope")]
+    scope: String,
+    paths: Vec<String>,
+    target_dir: String,
+}
+
+fn normalized_move_path(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/").to_ascii_lowercase()
+}
+
+fn path_is_within(path: &str, ancestor: &str) -> bool {
+    path == ancestor || path.strip_prefix(ancestor).is_some_and(|tail| tail.starts_with('/'))
+}
+
+async fn checked_exact_move_path(
+    root: &Path, relative: &Path, listings: &mut HashMap<PathBuf, HashSet<OsString>>,
+) -> Result<PathBuf, Response> {
+    let full = checked_path(root, relative).await?;
+    let mut parent = root.to_path_buf();
+    for component in relative.components() {
+        if !listings.contains_key(&parent) {
+            verify_existing_chain(&parent).await?;
+            let mut entries = fs::read_dir(&parent).await
+                .map_err(|_| err_resp(StatusCode::NOT_FOUND, "文件或目录不存在"))?;
+            let mut names = HashSet::new();
+            while let Some(entry) = entries.next_entry().await
+                .map_err(|_| err_resp(StatusCode::NOT_FOUND, "文件或目录不存在"))? {
+                names.insert(entry.file_name());
+            }
+            listings.insert(parent.clone(), names);
+        }
+        // Bind mounts can resolve Unicode case aliases that Rust's ASCII path
+        // checks and SQLite NOCASE cannot compare. Accept only actual spellings.
+        if !listings[&parent].contains(component.as_os_str()) {
+            return Err(err_resp(StatusCode::NOT_FOUND, "文件或目录不存在"));
+        }
+        parent.push(component);
+    }
+    Ok(full)
+}
+
+#[cfg(target_os = "linux")]
+async fn move_source_contains_path(root: &Path, relative: &Path, source_id: (u64, u64)) -> bool {
+    let mut candidate = relative;
+    while !candidate.as_os_str().is_empty() {
+        if let Ok(full) = checked_path(root, candidate).await {
+            if let Ok(meta) = fs::symlink_metadata(full).await {
+                if !is_link_or_reparse(&meta) && move_inode(&meta) == source_id { return true; }
+            }
+        }
+        let Some(parent) = candidate.parent() else { break };
+        candidate = parent;
+    }
+    false
+}
+
+#[cfg(target_os = "linux")]
+async fn revoke_move_alias_shares(
+    state: &DriveState, user: &AuthUser, scope: &str, root: &Path, source_id: (u64, u64),
+) -> Result<(), Response> {
+    let shares = sqlx::query("SELECT token, file_rel_path FROM share_links WHERE scope = ? AND (? = 'public' OR storage_dir = ?)")
+        .bind(scope).bind(scope).bind(&user.storage_dir).fetch_all(&state.db).await
+        .map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+    for share in shares {
+        let path: String = share.get("file_rel_path");
+        let Ok(relative) = sanitize_rel_path(&path) else { continue };
+        if move_source_contains_path(root, &relative, source_id).await {
+            sqlx::query("DELETE FROM share_links WHERE token = ?")
+                .bind(share.get::<String, _>("token")).execute(&state.db).await
+                .map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+        }
+    }
+    Ok(())
+}
+
+async fn validate_move_tree(source: &Path) -> Result<(), Response> {
+    let mut pending = vec![source.to_path_buf()];
+    while let Some(path) = pending.pop() {
+        let meta = fs::symlink_metadata(&path)
+            .await
+            .map_err(|_| err_resp(StatusCode::NOT_FOUND, "文件或目录不存在"))?;
+        if is_link_or_reparse(&meta) || !(meta.is_file() || meta.is_dir()) {
+            return Err(i18n::error_code(StatusCode::FORBIDDEN, "drive.move_unsafe_tree", serde_json::json!({})));
+        }
+        if meta.is_dir() {
+            let mut entries = fs::read_dir(path).await
+                .map_err(|_| i18n::error_code(StatusCode::FORBIDDEN, "drive.move_unreadable_tree", serde_json::json!({})))?;
+            while let Some(entry) = entries.next_entry().await
+                .map_err(|_| i18n::error_code(StatusCode::FORBIDDEN, "drive.move_unreadable_tree", serde_json::json!({})))? {
+                pending.push(entry.path());
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn atomic_move_without_replace(source: &Path, destination: &Path) -> std::io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::{ffi::CString, os::unix::ffi::OsStrExt};
+        let source = CString::new(source.as_os_str().as_bytes())
+            .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+        let destination = CString::new(destination.as_os_str().as_bytes())
+            .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+        tokio::task::spawn_blocking(move || {
+            // The kernel must reject a destination created after the name check,
+            // including existing empty directories. Ordinary rename can replace it.
+            let result = unsafe {
+                libc::renameat2(libc::AT_FDCWD, source.as_ptr(), libc::AT_FDCWD,
+                    destination.as_ptr(), libc::RENAME_NOREPLACE)
+            };
+            if result == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+        }).await.map_err(std::io::Error::other)?
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (source, destination);
+        Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
+    }
+}
+
+#[cfg(target_os = "linux")]
+struct MoveTreeEntry {
+    source: PathBuf,
+    destination: PathBuf,
+    source_id: (u64, u64),
+    destination_id: (u64, u64),
+    is_dir: bool,
+}
+
+#[cfg(target_os = "linux")]
+fn move_inode(meta: &std::fs::Metadata) -> (u64, u64) {
+    use std::os::unix::fs::MetadataExt;
+    (meta.dev(), meta.ino())
+}
+
+#[cfg(target_os = "linux")]
+async fn rollback_move_targets(entries: &[MoveTreeEntry]) {
+    for entry in entries.iter().rev() {
+        let Some(parent) = entry.destination.parent() else { continue };
+        if verify_existing_chain(parent).await.is_err() { continue; }
+        let Ok(meta) = fs::symlink_metadata(&entry.destination).await else { continue };
+        if move_inode(&meta) != entry.destination_id || meta.is_dir() != entry.is_dir { continue; }
+        // Only remove identities created by this attempt, and only empty directories.
+        // Never recursively delete a destination that another writer may have changed.
+        if entry.is_dir { let _ = fs::remove_dir(&entry.destination).await; }
+        else { let _ = fs::remove_file(&entry.destination).await; }
+    }
+}
+
+#[cfg(target_os = "linux")]
+async fn publish_move_tree(source: &Path, destination: &Path) -> std::io::Result<Vec<MoveTreeEntry>> {
+    let mut entries = Vec::new();
+    let mut pending = vec![(source.to_path_buf(), destination.to_path_buf())];
+    let build = async {
+        while let Some((source, destination)) = pending.pop() {
+            verify_existing_chain(&source).await
+                .map_err(|_| std::io::Error::from(std::io::ErrorKind::PermissionDenied))?;
+            let meta = fs::symlink_metadata(&source).await?;
+            if is_link_or_reparse(&meta) || !(meta.is_file() || meta.is_dir()) {
+                return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+            }
+            verify_existing_chain(destination.parent().ok_or(std::io::ErrorKind::InvalidInput)?).await
+                .map_err(|_| std::io::Error::from(std::io::ErrorKind::PermissionDenied))?;
+            if meta.is_dir() { fs::create_dir(&destination).await?; }
+            else { fs::hard_link(&source, &destination).await?; }
+            let destination_meta = fs::symlink_metadata(&destination).await?;
+            entries.push(MoveTreeEntry {
+                source: source.clone(), destination: destination.clone(),
+                source_id: move_inode(&meta),
+                destination_id: if meta.is_file() { move_inode(&meta) } else { move_inode(&destination_meta) },
+                is_dir: meta.is_dir(),
+            });
+            if is_link_or_reparse(&destination_meta) || destination_meta.is_dir() != meta.is_dir()
+                || (meta.is_file() && move_inode(&meta) != move_inode(&destination_meta)) {
+                return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+            }
+            if meta.is_dir() {
+                let mut children = fs::read_dir(&source).await?;
+                while let Some(child) = children.next_entry().await? {
+                    pending.push((child.path(), destination.join(child.file_name())));
+                }
+            }
+        }
+        Ok(())
+    }.await;
+    if let Err(error) = build {
+        rollback_move_targets(&entries).await;
+        // Only retry a name collision if the destination root was never claimed.
+        // A deeper conflict may leave externally created entries at this name.
+        return Err(if entries.is_empty() { error } else { std::io::Error::other(error) });
+    }
+    Ok(entries)
+}
+
+#[cfg(target_os = "linux")]
+async fn remove_move_sources(entries: &[MoveTreeEntry]) -> bool {
+    for entry in entries.iter().rev() {
+        let (Some(source_parent), Some(destination_parent)) = (entry.source.parent(), entry.destination.parent()) else { return false };
+        if verify_existing_chain(source_parent).await.is_err() || verify_existing_chain(destination_parent).await.is_err() { return false; }
+        let (Ok(source_meta), Ok(destination_meta)) = (
+            fs::symlink_metadata(&entry.source).await,
+            fs::symlink_metadata(&entry.destination).await,
+        ) else { return false };
+        if is_link_or_reparse(&source_meta) || is_link_or_reparse(&destination_meta)
+            || move_inode(&source_meta) != entry.source_id || move_inode(&destination_meta) != entry.destination_id
+            || source_meta.is_dir() != entry.is_dir || destination_meta.is_dir() != entry.is_dir
+            || (!entry.is_dir && move_inode(&source_meta) != move_inode(&destination_meta)) { return false; }
+        let removed = if entry.is_dir { fs::remove_dir(&entry.source).await }
+            else { fs::remove_file(&entry.source).await };
+        if removed.is_err() { return false; }
+    }
+    true
+}
+
+async fn finish_move_without_replace(
+    source: &Path, destination: &Path, atomic_result: std::io::Result<()>,
+) -> std::io::Result<bool> {
+    match atomic_result {
+        Ok(()) => Ok(true),
+        #[cfg(target_os = "linux")]
+        Err(error) if matches!(error.raw_os_error(), Some(libc::EINVAL | libc::ENOSYS | libc::EOPNOTSUPP)) => {
+            // Windows Docker bind mounts can reject renameat2 flags. Publish an
+            // exclusive hard-link tree first, then unlink only matching source inodes.
+            let entries = publish_move_tree(source, destination).await?;
+            Ok(remove_move_sources(&entries).await)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+async fn move_without_replace(source: &Path, destination: &Path) -> std::io::Result<bool> {
+    let atomic_result = atomic_move_without_replace(source, destination).await;
+    finish_move_without_replace(source, destination, atomic_result).await
+}
+
+async fn move_one_item(
+    state: &DriveState,
+    user: &AuthUser,
+    scope: &str,
+    root: &Path,
+    source_rel: &Path,
+    target_dir: &Path,
+    reservations: &[String],
+) -> Result<(String, PathBuf), Response> {
+    let source = checked_path(root, source_rel).await?;
+    validate_move_tree(&source).await?;
+    let source_key = normalized_move_path(source_rel);
+    if reservations.iter().any(|path| path_is_within(&path.to_ascii_lowercase(), &source_key)) {
+        return Err(i18n::error_code(StatusCode::CONFLICT, "drive.move_upload_active", serde_json::json!({})));
+    }
+    #[cfg(target_os = "linux")]
+    let source_id = move_inode(&fs::symlink_metadata(&source).await
+        .map_err(|_| err_resp(StatusCode::NOT_FOUND, "文件或目录不存在"))?);
+    #[cfg(target_os = "linux")]
+    for reservation in reservations {
+        if let Ok(relative) = sanitize_rel_path(reservation) {
+            if move_source_contains_path(root, &relative, source_id).await {
+                return Err(i18n::error_code(StatusCode::CONFLICT, "drive.move_upload_active", serde_json::json!({})));
+            }
+        }
+    }
+    let filename = source_rel.file_name().and_then(|value| value.to_str())
+        .ok_or_else(|| err_resp(StatusCode::BAD_REQUEST, "无效文件名"))?;
+    if source_rel.parent().is_some_and(|parent| normalized_move_path(parent) == normalized_move_path(target_dir)) {
+        return Ok((filename.to_string(), source_rel.to_path_buf()));
+    }
+    // Delete the records first, so even moving the same inode back cannot revive
+    // an old share. A filesystem failure deliberately leaves those shares revoked.
+    state.revoke_path_shares(user, scope, &source_rel.to_string_lossy().replace('\\', "/")).await?;
+    #[cfg(target_os = "linux")]
+    revoke_move_alias_shares(state, user, scope, root, source_id).await?;
+    state.invalidate_display_usage(user, scope).await;
+    loop {
+        let (name, rel) = state.available_target(user, scope, root, target_dir, filename, "").await?;
+        // Recheck the directory chain immediately before the atomic rename.
+        checked_path(root, target_dir).await?;
+        checked_path(root, source_rel).await?;
+        match move_without_replace(&source, &root.join(&rel)).await {
+            Ok(true) => return Ok((name, rel)),
+            Ok(false) => return Err(i18n::error_code(StatusCode::CONFLICT, "drive.move_cleanup_incomplete", serde_json::json!({"path":rel.to_string_lossy().replace('\\', "/")}))),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(_) => return Err(i18n::error_code(StatusCode::CONFLICT, "drive.move_failed", serde_json::json!({}))),
+        }
+    }
+}
+
+async fn move_items(
+    State(state): State<Arc<DriveState>>,
+    headers: HeaderMap,
+    Json(req): Json<MoveItemsRequest>,
+) -> Result<Json<serde_json::Value>, Response> {
+    let user = extract_auth_user(&headers)?;
+    let _guard = state.root_locks.lock(&scope_lock_key(&user.storage_dir, &req.scope)).await;
+    let root = state.resolve_scope_root(&user, &req.scope, true).await?;
+    if req.paths.is_empty() {
+        return Err(i18n::error_code(StatusCode::BAD_REQUEST, "drive.move_empty", serde_json::json!({})));
+    }
+    let target_dir = sanitize_rel_path(&req.target_dir)?;
+    let mut listings = HashMap::new();
+    let target = checked_exact_move_path(&root, &target_dir, &mut listings).await?;
+    if !fs::symlink_metadata(&target).await
+        .map_err(|_| err_resp(StatusCode::NOT_FOUND, "目录不存在"))?.is_dir() {
+        return Err(i18n::error_code(StatusCode::BAD_REQUEST, "drive.move_target_directory", serde_json::json!({})));
+    }
+    let paths = req.paths.iter().map(|path| sanitize_rel_path(path)).collect::<Result<Vec<_>, _>>()?;
+    let keys = paths.iter().map(|path| normalized_move_path(path)).collect::<Vec<_>>();
+    let target_key = normalized_move_path(&target_dir);
+    // Reject ambiguous batches before mutating any source; canonical components
+    // also catch ./ aliases and case aliases on Windows bind mounts.
+    for (index, key) in keys.iter().enumerate() {
+        if key.is_empty() || path_is_within(&target_key, key) {
+            return Err(i18n::error_code(StatusCode::BAD_REQUEST, "drive.move_invalid_destination", serde_json::json!({})));
+        }
+        if keys[..index].iter().any(|previous| path_is_within(key, previous) || path_is_within(previous, key)) {
+            return Err(i18n::error_code(StatusCode::BAD_REQUEST, "drive.move_overlapping_sources", serde_json::json!({})));
+        }
+    }
+    let mut source_checks = Vec::with_capacity(paths.len());
+    for path in &paths {
+        source_checks.push(checked_exact_move_path(&root, path, &mut listings).await.map(|_| ()));
+    }
+    let reservations: Vec<String> = sqlx::query_scalar("SELECT target_rel_path FROM upload_sessions WHERE scope = ? AND (? = 'public' OR storage_dir = ?) AND expires_at > ?")
+        .bind(&req.scope).bind(&req.scope).bind(&user.storage_dir).bind(now_unix())
+        .fetch_all(&state.db).await
+        .map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+    let mut results = Vec::with_capacity(paths.len());
+    let mut succeeded = 0usize;
+    for ((original, path), source_check) in req.paths.iter().zip(paths.iter()).zip(source_checks) {
+        let outcome = match source_check {
+            Ok(()) => move_one_item(&state, &user, &req.scope, &root, path, &target_dir, &reservations).await,
+            Err(response) => Err(response),
+        };
+        match outcome {
+            Ok((filename, rel)) => {
+                succeeded += 1;
+                results.push(serde_json::json!({"path":original,"ok":true,"rel_path":rel.to_string_lossy().replace('\\', "/"),"filename":filename}));
+            }
+            Err(response) => {
+                let body = axum::body::to_bytes(response.into_body(), 65536).await.unwrap_or_default();
+                let body: serde_json::Value = serde_json::from_slice(&body).unwrap_or_else(|_| i18n::error_value(StatusCode::INTERNAL_SERVER_ERROR, "移动失败".into()));
+                results.push(serde_json::json!({"path":original,"ok":false,"error":body["error"],"code":body["code"],"params":body["params"]}));
+            }
+        }
+    }
+    Ok(Json(serde_json::json!({"failed":results.len()-succeeded,"succeeded":succeeded,"results":results})))
+}
+
 async fn copy_to_personal_dir(
     State(state): State<Arc<DriveState>>,
     headers: HeaderMap,
@@ -2077,6 +2428,7 @@ fn drive_router(state: Arc<DriveState>) -> Router {
         .route("/api/drive/files", get(list_files))
         .route("/api/drive/mkdir", post(create_folder))
         .route("/api/drive/rename", post(rename_item))
+        .route("/api/drive/move", post(move_items))
         .route("/api/drive/copy", post(copy_to_personal_dir))
         .route("/api/drive/internal/commit", post(commit_staged_file))
         .route("/api/drive/item", delete(delete_item))
@@ -3312,6 +3664,355 @@ mod tests {
         )
         .unwrap();
         json(api(&env, "POST", "/api/drive/internal/commit", serde_json::json!({"staged_rel_path": "jobs_tmp/job/out", "target_dir": "downloads", "filename": "out.txt"})).await, StatusCode::FORBIDDEN).await;
+    }
+
+    #[cfg(target_os = "linux")]
+    mod move_tests {
+        use super::*;
+
+        fn make_move_fifo(path: &Path) {
+            use std::{ffi::CString, os::unix::ffi::OsStrExt};
+            let path = CString::new(path.as_os_str().as_bytes()).unwrap();
+            assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+        }
+
+        async fn move_as(env: &TestEnv, mut headers: HeaderMap, scope: &str, paths: &[&str], target: &str) -> Response {
+            headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
+            call(&env.state, "POST", "/api/drive/move", headers,
+                serde_json::to_vec(&serde_json::json!({"scope":scope,"paths":paths,"target_dir":target})).unwrap()).await
+        }
+
+        #[tokio::test]
+        async fn move_batch_preserves_trees_reservations_and_quota() {
+            let env = TestEnv::new(8 * 1024 * 1024).await;
+            for dir in ["album/disc", "dest/album"] {
+                fs::create_dir_all(env.personal().join(dir)).await.unwrap();
+            }
+            for (path, bytes) in [("album/disc/song.wav", b"song".as_slice()), ("report.txt", b"report"),
+                ("dest/album/keep.txt", b"keep"), ("dest/report.txt", b"existing")] {
+                fs::write(env.personal().join(path), bytes).await.unwrap();
+            }
+            let reserved = json(api(&env, "POST", "/api/drive/upload/init", serde_json::json!({
+                "filename":"report.txt","target_dir":"dest","total_size":3,"file_sha256":"a".repeat(64)
+            })).await, StatusCode::OK).await;
+            assert_eq!(reserved["filename"], "report(1).txt");
+            let used = compute_dir_size(&env.personal()).await;
+            json(api(&env, "POST", "/api/drive/upload/init", serde_json::json!({
+                "filename":"remaining.bin","total_size":1024u64*1024*1024-used-3,"file_sha256":"b".repeat(64)
+            })).await, StatusCode::OK).await;
+            assert_eq!(listing(&env, "/api/drive/files", auth_headers()).await["used_bytes"], used);
+            let scans = display_scans(&env);
+            let result = json(move_as(&env, auth_headers(), "personal", &["album", "report.txt", "missing.txt"], "dest").await, StatusCode::OK).await;
+            assert_eq!((result["succeeded"].as_u64(), result["failed"].as_u64()), (Some(2), Some(1)));
+            assert_eq!(result["results"][0]["rel_path"], "dest/album(1)");
+            assert_eq!(result["results"][1]["filename"], "report(2).txt");
+            assert_eq!(result["results"][2]["path"], "missing.txt");
+            assert_eq!(result["results"][2]["ok"], false);
+            assert_eq!(fs::read(env.personal().join("dest/album(1)/disc/song.wav")).await.unwrap(), b"song");
+            assert_eq!(fs::read(env.personal().join("dest/album/keep.txt")).await.unwrap(), b"keep");
+            assert_eq!(fs::read(env.personal().join("dest/report.txt")).await.unwrap(), b"existing");
+            assert_eq!(fs::read(env.personal().join("dest/report(2).txt")).await.unwrap(), b"report");
+            assert!(!env.personal().join("album").exists());
+            assert!(!env.personal().join("report.txt").exists());
+            assert!(!env.personal().join("dest/report(1).txt").exists());
+            let pending: String = sqlx::query_scalar("SELECT target_rel_path FROM upload_sessions WHERE upload_id = ?")
+                .bind(reserved["upload_id"].as_str().unwrap()).fetch_one(&env.state.db).await.unwrap();
+            assert_eq!(pending, "dest/report(1).txt");
+            assert_eq!(listing(&env, "/api/drive/files", auth_headers()).await["used_bytes"], used);
+            assert_eq!(display_scans(&env), scans + 1);
+        }
+
+        #[tokio::test]
+        async fn move_rejects_ambiguous_batches_and_active_upload_sources() {
+            let env = TestEnv::new(8 * 1024 * 1024).await;
+            fs::create_dir_all(env.personal().join("tree/sub")).await.unwrap();
+            fs::create_dir(env.personal().join("dest")).await.unwrap();
+            fs::write(env.personal().join("tree/sub/a.txt"), b"kept").await.unwrap();
+            for paths in [vec![], vec![""], vec!["tree", "tree/sub/a.txt"], vec!["tree", "tree"],
+                vec!["tree/./sub/a.txt", "tree/sub/a.txt"], vec!["../bob/private.txt"], vec!["/etc/passwd"]] {
+                json(move_as(&env, auth_headers(), "personal", &paths, "dest").await, StatusCode::BAD_REQUEST).await;
+                assert_eq!(fs::read(env.personal().join("tree/sub/a.txt")).await.unwrap(), b"kept");
+            }
+            for target in ["tree", "tree/sub", "../public"] {
+                json(move_as(&env, auth_headers(), "personal", &["tree"], target).await, StatusCode::BAD_REQUEST).await;
+            }
+            json(move_as(&env, auth_headers(), "personal", &["tree"], "missing").await, StatusCode::NOT_FOUND).await;
+            assert!(!env.personal().join("missing").exists());
+            json(move_as(&env, auth_headers(), "personal", &["tree"], "tree/sub/a.txt").await, StatusCode::BAD_REQUEST).await;
+            json(api(&env, "POST", "/api/drive/upload/init", serde_json::json!({
+                "filename":"pending.txt","target_dir":"tree/sub","total_size":1,"file_sha256":"c".repeat(64)
+            })).await, StatusCode::OK).await;
+            let mut headers = auth_headers();
+            headers.insert("x-open-service-locale", HeaderValue::from_static("en"));
+            let result = json(move_as(&env, headers, "personal", &["tree"], "dest").await, StatusCode::OK).await;
+            assert_eq!(result["failed"], 1);
+            assert_eq!(result["results"][0]["code"], "drive.move_upload_active");
+            assert!(result["results"][0]["error"].as_str().unwrap().starts_with("The selection has an active upload"));
+            assert!(!env.personal().join("dest/tree").exists());
+            assert_eq!(fs::read(env.personal().join("tree/sub/a.txt")).await.unwrap(), b"kept");
+        }
+
+        #[tokio::test]
+        async fn move_isolates_accounts_and_requires_admin_for_public_writes() {
+            let env = TestEnv::new(8).await;
+            let bob_root = env.state.storage_root.join("users/bob");
+            let public_root = env.state.storage_root.join("public");
+            for root in [&env.personal(), &bob_root, &public_root] {
+                fs::create_dir_all(root.join("dest")).await.unwrap();
+                fs::write(root.join("same.txt"), root.to_string_lossy().as_bytes()).await.unwrap();
+            }
+            let alice_bytes = fs::read(env.personal().join("same.txt")).await.unwrap();
+            let bob_bytes = fs::read(bob_root.join("same.txt")).await.unwrap();
+            let public_bytes = fs::read(public_root.join("same.txt")).await.unwrap();
+            let mut bob = auth_headers();
+            bob.insert("x-auth-email", HeaderValue::from_static("bob@example.test"));
+            bob.insert("x-auth-storage-dir", HeaderValue::from_static("bob"));
+            let first = json(move_as(&env, auth_headers(), "personal", &["same.txt"], "dest").await, StatusCode::OK).await;
+            assert_eq!(first["succeeded"], 1);
+            assert_eq!(fs::read(env.personal().join("dest/same.txt")).await.unwrap(), alice_bytes);
+            assert_eq!(fs::read(bob_root.join("same.txt")).await.unwrap(), bob_bytes);
+            let second = json(move_as(&env, bob.clone(), "personal", &["same.txt"], "dest").await, StatusCode::OK).await;
+            assert_eq!(second["succeeded"], 1);
+            assert_eq!(fs::read(bob_root.join("dest/same.txt")).await.unwrap(), bob_bytes);
+            json(move_as(&env, auth_headers(), "public", &["same.txt"], "dest").await, StatusCode::FORBIDDEN).await;
+            assert_eq!(fs::read(public_root.join("same.txt")).await.unwrap(), public_bytes);
+            bob.insert("x-auth-role", HeaderValue::from_static("admin"));
+            bob.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
+            json(call(&env.state, "POST", "/api/drive/upload/init", bob,
+                serde_json::to_vec(&serde_json::json!({"scope":"public","filename":"same.txt","target_dir":"dest","total_size":1,"file_sha256":"d".repeat(64)})).unwrap()).await, StatusCode::OK).await;
+            let mut admin = auth_headers();
+            admin.insert("x-auth-role", HeaderValue::from_static("admin"));
+            let result = json(move_as(&env, admin, "public", &["same.txt"], "dest").await, StatusCode::OK).await;
+            assert_eq!(result["results"][0]["rel_path"], "dest/same(1).txt");
+            assert_eq!(fs::read(public_root.join("dest/same(1).txt")).await.unwrap(), public_bytes);
+            assert_eq!(fs::read(env.personal().join("dest/same.txt")).await.unwrap(), alice_bytes);
+        }
+
+        #[tokio::test]
+        async fn move_revokes_directory_shares_permanently_but_keeps_noop_shares() {
+            let env = TestEnv::new(8).await;
+            fs::create_dir_all(env.personal().join("tree/sub")).await.unwrap();
+            fs::create_dir(env.personal().join("dest")).await.unwrap();
+            fs::write(env.personal().join("tree/sub/a.txt"), b"data").await.unwrap();
+            let token = share(&env, "tree/sub/a.txt").await;
+            let uri = format!("/api/public/share/{token}/info");
+            let noop = json(move_as(&env, auth_headers(), "personal", &["tree/sub/a.txt"], "tree/sub").await, StatusCode::OK).await;
+            assert_eq!(noop["results"][0]["rel_path"], "tree/sub/a.txt");
+            json(api(&env, "GET", &uri, serde_json::Value::Null).await, StatusCode::OK).await;
+            let moved = json(move_as(&env, auth_headers(), "personal", &["tree"], "dest").await, StatusCode::OK).await;
+            assert_eq!(moved["succeeded"], 1);
+            json(api(&env, "GET", &uri, serde_json::Value::Null).await, StatusCode::NOT_FOUND).await;
+            let returned = json(move_as(&env, auth_headers(), "personal", &["dest/tree"], "").await, StatusCode::OK).await;
+            assert_eq!(returned["succeeded"], 1);
+            assert_eq!(fs::read(env.personal().join("tree/sub/a.txt")).await.unwrap(), b"data");
+            json(api(&env, "GET", &uri, serde_json::Value::Null).await, StatusCode::NOT_FOUND).await;
+            let replacement = share(&env, "tree/sub/a.txt").await;
+            assert_ne!(token, replacement);
+        }
+
+        #[tokio::test]
+        async fn move_unicode_case_aliases_are_rejected_before_writing_or_revoking_shares() {
+            let env = TestEnv::new(8).await;
+            fs::create_dir_all(env.personal().join("DÉR/child")).await.unwrap();
+            fs::create_dir(env.personal().join("dest")).await.unwrap();
+            fs::write(env.personal().join("DÉR/child/a.txt"), b"kept").await.unwrap();
+            if let Ok(alias) = fs::symlink_metadata(env.personal().join("dér")).await {
+                let actual = fs::symlink_metadata(env.personal().join("DÉR")).await.unwrap();
+                assert_eq!(move_inode(&alias), move_inode(&actual));
+            }
+            let token = share(&env, "DÉR/child/a.txt").await;
+            let used = compute_dir_size(&env.personal()).await;
+            json(move_as(&env, auth_headers(), "personal", &["DÉR"], "dér/child").await, StatusCode::NOT_FOUND).await;
+            assert!(!env.personal().join("DÉR/child/DÉR").exists());
+            assert_eq!(compute_dir_size(&env.personal()).await, used);
+            let result = json(move_as(&env, auth_headers(), "personal", &["dér", "missing.txt"], "dest").await, StatusCode::OK).await;
+            assert_eq!(result["succeeded"], 0);
+            assert_eq!(result["failed"], 2);
+            assert!(!env.personal().join("dest/DÉR").exists());
+            assert!(!env.personal().join("dest/dér").exists());
+            assert_eq!(fs::read(env.personal().join("DÉR/child/a.txt")).await.unwrap(), b"kept");
+            json(api(&env, "GET", &format!("/api/public/share/{token}/info"), serde_json::Value::Null).await, StatusCode::OK).await;
+        }
+
+        #[tokio::test]
+        async fn move_revokes_legacy_unicode_alias_shares_without_revoking_unrelated_shares() {
+            let env = TestEnv::new(8).await;
+            fs::create_dir_all(env.personal().join("DÉR/child")).await.unwrap();
+            fs::create_dir(env.personal().join("dest")).await.unwrap();
+            fs::write(env.personal().join("DÉR/child/a.txt"), b"data").await.unwrap();
+            fs::write(env.personal().join("unrelated.txt"), b"other").await.unwrap();
+            let unrelated = share(&env, "unrelated.txt").await;
+            let token = if fs::symlink_metadata(env.personal().join("dér/child/a.txt")).await.is_ok() {
+                // On the actual Windows bind this creates a legacy differently
+                // spelled record through the unchanged public share API.
+                share(&env, "dér/child/a.txt").await
+            } else {
+                json(api(&env, "POST", "/api/drive/shares", serde_json::json!({"path":"dér/child/a.txt"})).await, StatusCode::NOT_FOUND).await;
+                share(&env, "DÉR/child/a.txt").await
+            };
+            for (source, target) in [("DÉR", "dest"), ("dest/DÉR", "")] {
+                let result = json(move_as(&env, auth_headers(), "personal", &[source], target).await, StatusCode::OK).await;
+                assert_eq!(result["succeeded"], 1);
+                json(api(&env, "GET", &format!("/api/public/share/{token}/info"), serde_json::Value::Null).await, StatusCode::NOT_FOUND).await;
+                json(api(&env, "GET", &format!("/api/public/share/{unrelated}/info"), serde_json::Value::Null).await, StatusCode::OK).await;
+            }
+            let remaining: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM share_links WHERE token = ?")
+                .bind(&token).fetch_one(&env.state.db).await.unwrap();
+            assert_eq!(remaining, 0);
+            assert_eq!(fs::read(env.personal().join("DÉR/child/a.txt")).await.unwrap(), b"data");
+        }
+
+        #[tokio::test]
+        async fn move_physical_file_identity_revokes_hardlink_shares_permanently() {
+            let env = TestEnv::new(8).await;
+            fs::create_dir_all(env.personal().join("dest")).await.unwrap();
+            fs::write(env.personal().join("original.txt"), b"data").await.unwrap();
+            fs::hard_link(env.personal().join("original.txt"), env.personal().join("alias.txt")).await.unwrap();
+            let token = share(&env, "alias.txt").await;
+            for (source, target) in [("original.txt", "dest"), ("dest/original.txt", "")] {
+                let result = json(move_as(&env, auth_headers(), "personal", &[source], target).await, StatusCode::OK).await;
+                assert_eq!(result["succeeded"], 1);
+                json(api(&env, "GET", &format!("/api/public/share/{token}/info"), serde_json::Value::Null).await, StatusCode::NOT_FOUND).await;
+            }
+            assert_eq!(fs::read(env.personal().join("alias.txt")).await.unwrap(), b"data");
+        }
+
+        #[tokio::test]
+        async fn move_active_uploads_match_physical_unicode_alias_ancestors() {
+            let env = TestEnv::new(8).await;
+            fs::create_dir_all(env.personal().join("DÉR/child")).await.unwrap();
+            fs::create_dir(env.personal().join("dest")).await.unwrap();
+            fs::write(env.personal().join("DÉR/child/a.txt"), b"data").await.unwrap();
+            let upload_target = if fs::symlink_metadata(env.personal().join("dér/child")).await.is_ok() { "dér/child" } else { "DÉR/child" };
+            json(api(&env, "POST", "/api/drive/upload/init", serde_json::json!({
+                "filename":"pending.txt","target_dir":upload_target,"total_size":1,"file_sha256":"e".repeat(64)
+            })).await, StatusCode::OK).await;
+            let result = json(move_as(&env, auth_headers(), "personal", &["DÉR"], "dest").await, StatusCode::OK).await;
+            assert_eq!(result["failed"], 1);
+            assert_eq!(result["results"][0]["code"], "drive.move_upload_active");
+            assert!(!env.personal().join("dest/DÉR").exists());
+            assert_eq!(fs::read(env.personal().join("DÉR/child/a.txt")).await.unwrap(), b"data");
+        }
+
+        #[tokio::test]
+        async fn move_rejects_links_in_sources_subtrees_and_destination_and_special_files() {
+            let env = TestEnv::new(8).await;
+            fs::create_dir_all(env.personal().join("tree")).await.unwrap();
+            fs::create_dir(env.personal().join("dest")).await.unwrap();
+            let outside = env.root.join("outside");
+            fs::create_dir(&outside).await.unwrap();
+            fs::write(outside.join("keep.txt"), b"outside").await.unwrap();
+            std::os::unix::fs::symlink(&outside, env.personal().join("tree/linked")).unwrap();
+            std::os::unix::fs::symlink(&outside, env.personal().join("linked-target")).unwrap();
+            make_move_fifo(&env.personal().join("special.pipe"));
+            let result = json(move_as(&env, auth_headers(), "personal", &["tree", "linked-target/keep.txt", "special.pipe"], "dest").await, StatusCode::OK).await;
+            assert_eq!(result["failed"], 3);
+            assert_eq!(result["results"][0]["code"], "drive.move_unsafe_tree");
+            assert_eq!(result["results"][2]["code"], "drive.move_unsafe_tree");
+            json(move_as(&env, auth_headers(), "personal", &["tree"], "linked-target").await, StatusCode::FORBIDDEN).await;
+            assert!(env.personal().join("tree").is_dir());
+            assert!(!env.personal().join("dest/tree").exists());
+            assert_eq!(fs::read(outside.join("keep.txt")).await.unwrap(), b"outside");
+            assert!(!outside.join("tree").exists());
+        }
+
+        #[tokio::test]
+        async fn move_noreplace_rejects_existing_files_and_empty_directories() {
+            let env = TestEnv::new(8).await;
+            fs::create_dir_all(env.personal()).await.unwrap();
+            let source = env.personal().join("source.txt");
+            let destination = env.personal().join("existing.txt");
+            fs::write(&source, b"source").await.unwrap();
+            fs::write(&destination, b"existing").await.unwrap();
+            assert_eq!(move_without_replace(&source, &destination).await.unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+            assert_eq!(fs::read(&destination).await.unwrap(), b"existing");
+            assert_eq!(fs::read(&source).await.unwrap(), b"source");
+            let source = env.personal().join("source-dir");
+            let destination = env.personal().join("existing-dir");
+            fs::create_dir(&source).await.unwrap();
+            fs::create_dir(&destination).await.unwrap();
+            fs::write(source.join("a.txt"), b"source").await.unwrap();
+            assert_eq!(move_without_replace(&source, &destination).await.unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+            assert_eq!(fs::read(source.join("a.txt")).await.unwrap(), b"source");
+            assert!(fs::read_dir(&destination).await.unwrap().next_entry().await.unwrap().is_none());
+        }
+
+        #[tokio::test]
+        async fn move_forced_unsupported_atomic_rename_publishes_files_and_trees_without_overwrite() {
+            let env = TestEnv::new(8).await;
+            fs::create_dir_all(env.personal().join("source/sub")).await.unwrap();
+            fs::write(env.personal().join("source/sub/a.txt"), b"data").await.unwrap();
+            let moved = finish_move_without_replace(&env.personal().join("source"), &env.personal().join("destination"),
+                Err(std::io::Error::from_raw_os_error(libc::EINVAL))).await.unwrap();
+            assert!(moved);
+            assert!(!env.personal().join("source").exists());
+            assert_eq!(fs::read(env.personal().join("destination/sub/a.txt")).await.unwrap(), b"data");
+            fs::write(env.personal().join("file.txt"), b"single").await.unwrap();
+            assert!(finish_move_without_replace(&env.personal().join("file.txt"), &env.personal().join("moved.txt"),
+                Err(std::io::Error::from_raw_os_error(libc::EOPNOTSUPP))).await.unwrap());
+            fs::write(env.personal().join("other.txt"), b"other").await.unwrap();
+            let conflict = finish_move_without_replace(&env.personal().join("other.txt"), &env.personal().join("moved.txt"),
+                Err(std::io::Error::from_raw_os_error(libc::EINVAL))).await.unwrap_err();
+            assert_eq!(conflict.kind(), std::io::ErrorKind::AlreadyExists);
+            assert_eq!(fs::read(env.personal().join("moved.txt")).await.unwrap(), b"single");
+            assert_eq!(fs::read(env.personal().join("other.txt")).await.unwrap(), b"other");
+        }
+
+        #[tokio::test]
+        async fn move_partial_build_failure_keeps_sources_and_rollback_preserves_other_writers() {
+            let env = TestEnv::new(8).await;
+            fs::create_dir_all(env.personal().join("source")).await.unwrap();
+            fs::write(env.personal().join("source/a.txt"), b"source").await.unwrap();
+            let special_path = env.personal().join("source/special.pipe");
+            make_move_fifo(&special_path);
+            let destination = env.personal().join("destination");
+            assert!(publish_move_tree(&env.personal().join("source"), &destination).await.is_err());
+            assert!(!destination.exists());
+            assert_eq!(fs::read(env.personal().join("source/a.txt")).await.unwrap(), b"source");
+            fs::remove_file(special_path).await.unwrap();
+            let entries = publish_move_tree(&env.personal().join("source"), &destination).await.unwrap();
+            fs::write(destination.join("external.txt"), b"external").await.unwrap();
+            rollback_move_targets(&entries).await;
+            assert_eq!(fs::read(destination.join("external.txt")).await.unwrap(), b"external");
+            assert!(!destination.join("a.txt").exists());
+            assert_eq!(fs::read(env.personal().join("source/a.txt")).await.unwrap(), b"source");
+        }
+
+        #[tokio::test]
+        async fn move_source_cleanup_failure_retains_the_complete_published_tree() {
+            let env = TestEnv::new(8).await;
+            fs::create_dir_all(env.personal().join("source")).await.unwrap();
+            for name in ["a.txt", "b.txt"] { fs::write(env.personal().join("source").join(name), name.as_bytes()).await.unwrap(); }
+            let destination = env.personal().join("destination");
+            let entries = publish_move_tree(&env.personal().join("source"), &destination).await.unwrap();
+            let files = entries.iter().rev().filter(|entry| !entry.is_dir).collect::<Vec<_>>();
+            let first = files[0];
+            let changed = files[1];
+            fs::remove_file(&changed.source).await.unwrap();
+            fs::write(&changed.source, b"new external content").await.unwrap();
+            assert!(!remove_move_sources(&entries).await);
+            assert!(!first.source.exists());
+            assert_eq!(fs::read(&changed.source).await.unwrap(), b"new external content");
+            for name in ["a.txt", "b.txt"] { assert_eq!(fs::read(destination.join(name)).await.unwrap(), name.as_bytes()); }
+        }
+
+        #[tokio::test]
+        async fn move_rollback_never_follows_a_redirected_target_directory() {
+            let env = TestEnv::new(8).await;
+            fs::create_dir_all(env.personal().join("source")).await.unwrap();
+            fs::write(env.personal().join("source/a.txt"), b"source").await.unwrap();
+            let destination = env.personal().join("destination");
+            let entries = publish_move_tree(&env.personal().join("source"), &destination).await.unwrap();
+            let outside = env.root.join("outside");
+            fs::create_dir(&outside).await.unwrap();
+            fs::hard_link(env.personal().join("source/a.txt"), outside.join("a.txt")).await.unwrap();
+            fs::rename(&destination, env.personal().join("detached")).await.unwrap();
+            std::os::unix::fs::symlink(&outside, &destination).unwrap();
+            rollback_move_targets(&entries).await;
+            assert_eq!(fs::read(outside.join("a.txt")).await.unwrap(), b"source");
+            assert_eq!(fs::read(env.personal().join("source/a.txt")).await.unwrap(), b"source");
+            assert!(fs::symlink_metadata(destination).await.unwrap().file_type().is_symlink());
+        }
     }
 
     #[test]

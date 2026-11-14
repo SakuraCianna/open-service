@@ -1547,6 +1547,42 @@
     "en": "This email already has an account. Manage it from the accounts page",
     "zh-CN": "该邮箱账号已存在，请在账号管理中操作"
   },
+  "drive.move_empty": {
+    "zh-CN": "请选择要移动的文件或文件夹",
+    "en": "Select files or folders to move"
+  },
+  "drive.move_target_directory": {
+    "zh-CN": "移动目标必须是已存在的文件夹",
+    "en": "The destination must be an existing folder"
+  },
+  "drive.move_invalid_destination": {
+    "zh-CN": "不能移动根目录，也不能移入自身或子文件夹",
+    "en": "You cannot move the root folder, or move an item into itself or a subfolder"
+  },
+  "drive.move_overlapping_sources": {
+    "zh-CN": "不能重复选择，也不能同时选择文件夹及其内部文件",
+    "en": "Do not select the same item twice, or select a folder together with its contents"
+  },
+  "drive.move_unsafe_tree": {
+    "zh-CN": "所选目录包含链接或特殊文件，无法移动",
+    "en": "The selection contains a link or special file and cannot be moved"
+  },
+  "drive.move_unreadable_tree": {
+    "zh-CN": "无法读取所选目录的全部内容，未移动",
+    "en": "The entire folder could not be read, so it was not moved"
+  },
+  "drive.move_upload_active": {
+    "zh-CN": "所选文件或目录仍有上传任务，请上传完成后再移动",
+    "en": "The selection has an active upload. Wait for it to finish before moving it"
+  },
+  "drive.move_failed": {
+    "zh-CN": "未能移动，原文件保留；为避免旧链接恢复，相关分享已撤销",
+    "en": "The item could not be moved and the source was kept. Its shares were revoked to keep old links from becoming valid again"
+  },
+  "drive.move_cleanup_incomplete": {
+    "zh-CN": "文件已保存到 {{path}}，原位置未清理完成，请检查后再操作",
+    "en": "Files were saved to {{path}}, but the source could not be fully removed. Check both locations before continuing"
+  },
   "conversion.result_inaccessible": {
     "en": "The conversion result was not found or is not available to this account",
     "zh-CN": "转换结果不存在或不属于当前账号"
